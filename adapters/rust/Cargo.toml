@@ -1,0 +1,15 @@
+[package]
+name = "rust-adapter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+capnpc = "0.28"
+
+[dependencies]
+capnp = "0.28"
+capnp-rpc = "0.28"
+futures = "0.3"
+tokio = { version = "1", features = ["net", "rt"] }
+tokio-util = { version = "0.7", features = ["compat"] }

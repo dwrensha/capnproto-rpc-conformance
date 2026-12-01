@@ -1,0 +1,39 @@
+"""Exercise failure reporting and enforce the deadline against a silent adapter."""
+import json
+import shlex
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+runner, reference = sys.argv[1:]
+with tempfile.TemporaryDirectory() as directory:
+    adapter = Path(directory) / "adapter"
+    for body, expected in [("exit 1", "fail"), ("exec sleep 5", "timeout")]:
+        adapter.write_text("#!/bin/sh\n" + body + "\n")
+        adapter.chmod(0o755)
+        result = subprocess.run(
+            [runner, "--adapter", str(adapter), "--case", "caller-chain",
+             "--json", "--timeout", "0.3"], stdout=subprocess.PIPE, timeout=3)
+        assert result.returncode == 1, result
+        report = json.loads(result.stdout)
+        assert (report["passed"], report["total"]) == (0, 1), report
+        assert report["cases"][0]["status"] == expected, report
+
+    # Give the real client a different workload from the one the wire peer expects.
+    # A client that waits after branch #1 must stall at the gate. A call on the
+    # wrong object must produce an assertion failure before the deadline.
+    script = Path(directory) / "client.case"
+    adapter.write_text("#!/bin/sh\nexec " + shlex.quote(reference) + " client "
+                       + shlex.quote(str(script)) + "\n")
+    for actions, expected, diagnostic in [
+        ("branch 0 4\nsync\nbranch 1 7\nread 2 47", "timeout", "Holding branch question"),
+        ("branch 0 4\nread 0 0", "fail", "wrong call target"),
+    ]:
+        script.write_text("caller\n" + actions + "\n")
+        result = subprocess.run(
+            [runner, "--adapter", str(adapter), "--case", "caller-chain",
+             "--json", "--timeout", "1"], stdout=subprocess.PIPE, timeout=4)
+        case = json.loads(result.stdout)["cases"][0]
+        assert result.returncode == 1 and case["status"] == expected, case
+        assert diagnostic in case["peer_log"], case
