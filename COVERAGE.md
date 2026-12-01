@@ -22,13 +22,19 @@ The normative wire definitions for these cases are Bootstrap, Call.target, Promi
 | [Go chained pipeline fix #605](https://github.com/capnproto/go-capnp/pull/605) | Motivates the two-hop and sibling cases. These probe routing through multiple unresolved results. | Related coverage. Checking the upstream regression against affected and fixed Go versions is open. |
 | [Rust pipelining on null, v0.7.1](https://github.com/capnproto/capnproto-rust/blob/master/capnp-rpc/CHANGELOG.md) | Motivates callee-null. Its oracle uses call failure and continued connection usability. | Runs against modern C++ and Rust. Historical version comparison is open. |
 | [Rust embargo ordering test](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.1/capnp-rpc/test/test.rs#L848) | Motivates using a sequence counter through an echoed local capability before and after the echo returns. | The gated case catches a deliberately premature switch to the original local reference. |
-| Rust capnp-rpc 0.28.1 redirected call completion | caller-loopback-order exercises C++ forwarding a pipelined call back to the Rust caller. | Confirmed for the released crate against C++ 1.1.0. See the observations below. |
+| [Rust redirected-call fix](https://github.com/capnproto/capnproto-rust/commit/284df7a0ce27932598d8dc6a8b0e15a6c2c7bcf1) | `caller-loopback-order` exercises C++ forwarding a pipelined call back to the Rust caller. | Verified against C++ 1.1.0 with the published Rust crates. The case timed out on 0.28.1 and passed on 0.28.2. |
 
 ## Observed interoperability results
 
-C++ 1.1.0 passed all eight cases. The pinned Rust adapter passed seven. In caller-loopback-order the gate opened and delivered the early calls. C++ sent the calls back with `sendResultsTo.yourself` and used `takeFromOtherQuestion` to redirect their results. Rust’s application waited for those results until the deadline. This is the forwarding sequence described in the protocol schema’s `sendResultsTo.yourself` documentation.
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 cases passed | `caller-loopback-order` |
+| --- | --- | --- |
+| C++ 1.1.0 | 8/8 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Timed out |
+| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | Passed |
 
-The same Rust caller and workload also timed out against an ordinary C++ server with the gate removed and completed against an ordinary Rust server. In a temporary build of capnp-rpc 0.28.1, scheduling the redirected incoming call’s completion future the same way as an ordinary incoming call changed the suite result to eight passes. The published crate schedules that future only in the ordinary-call branch. The suite’s Rust adapter still uses the published crate. The experiment establishes the cause of the timeout and leaves full lifecycle behavior, including cancellation and completion acknowledgments, for a runtime fix to verify. [Rust incoming-call handler](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.1/capnp-rpc/src/rpc.rs#L1094)
+On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust with `sendResultsTo.yourself`. C++ then redirected the results with `takeFromOtherQuestion`. Rust left the completion future unpolled, so the caller waited until the deadline. The same workload also timed out against an ordinary C++ server with the gate removed and completed against an ordinary Rust server.
+
+Rust 0.28.2 drives the redirected call to completion and sends `resultsSentElsewhere` when the result is claimed or discarded. The existing case passes with the released crate. [Rust release changelog](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md)
 
 ## Open coverage
 
