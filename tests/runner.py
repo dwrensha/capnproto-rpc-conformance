@@ -37,3 +37,15 @@ with tempfile.TemporaryDirectory() as directory:
         case = json.loads(result.stdout)["cases"][0]
         assert result.returncode == 1 and case["status"] == expected, case
         assert diagnostic in case["peer_log"], case
+
+    # Bypass the echoed capability using the original local reference. This
+    # models a premature switch to local delivery while early calls are held.
+    script.write_text("caller loopback\nlocal 80\necho 0 1\nnext 2 80\nnext 2 81\n"
+                      "await 2\nnext 1 82\nnext 1 83\nread 0 0\nsync\nnext 1 84\n")
+    result = subprocess.run(
+        [runner, "--adapter", str(adapter), "--case", "caller-loopback-order",
+         "--json", "--timeout", "3"], stdout=subprocess.PIPE, timeout=5)
+    case = json.loads(result.stdout)["cases"][0]
+    assert result.returncode == 1 and case["status"] == "fail", case
+    assert "unexpected result" in case["adapter_log"], case
+    assert "queued frames in arrival order" in case["peer_log"], case

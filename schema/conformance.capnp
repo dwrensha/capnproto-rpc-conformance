@@ -3,4 +3,7 @@
 interface Node {
   branch @0 (digit :UInt8) -> (child :Node);
   read @1 () -> (value :UInt32);
+  next @2 () -> (value :UInt32);
+  echo @3 (node :Node) -> (node :Node);
+  invoke @4 (node :Node) -> (value :UInt32);
 }

@@ -4,7 +4,7 @@ Run a Cap’n Proto RPC implementation against an independent peer, as both call
 
 ## Run the suite
 
-On a POSIX system, install CMake 3.16+, a C++17 compiler, Python 3.7+, the Cap’n Proto schema compiler, and the C++ RPC development libraries. The initial suite has been tested with Cap’n Proto C++ 1.1.0.
+On a POSIX system, install CMake 3.16+, a C++17 compiler, Python 3.7+, the Cap’n Proto schema compiler, and the C++ RPC development libraries. The C++ peer has been tested with Cap’n Proto C++ 1.1.0.
 
 ```sh
 cmake -S . -B build
@@ -21,8 +21,8 @@ cargo build --locked --manifest-path adapters/rust/Cargo.toml
 build/rpc-conformance --adapter adapters/rust/target/debug/rust-adapter
 ```
 
-Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. A result such as 4/4 describes coverage of this release’s four cases.
+Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. Version 0.2 has eight cases. C++ 1.1.0 passes all eight. With Rust capnp-rpc 0.28.1, the caller-loopback-order case times out. The coverage ledger records the evidence.
 
 ## Add an implementation or case
 
-An adapter needs one two-method interface and a small caller that interprets case files. Existing adapters can run new combinations of those operations. The adapter contract defines the transport, case instructions, and observables. The coverage ledger records what is exercised, what remains open, and the source of each regression candidate. [Adapter contract](SPEC.md) · [Application schema](schema/conformance.capnp) · [Coverage ledger](COVERAGE.md)
+An adapter needs the Node interface and a small caller that interprets case files. Existing adapters can run new combinations of those operations. The adapter contract defines the transport, case instructions, and observables. The coverage ledger records what is exercised, what remains open, and the source of each regression candidate. [Adapter contract](SPEC.md) · [Application schema](schema/conformance.capnp) · [Coverage ledger](COVERAGE.md)

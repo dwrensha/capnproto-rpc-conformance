@@ -1,0 +1,11 @@
+callee
+local 80
+echo 0 1
+next 2 80
+next 2 81
+await 2
+next 2 82
+next 2 83
+read 0 0
+sync
+next 1 84

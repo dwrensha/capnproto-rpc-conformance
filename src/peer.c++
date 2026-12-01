@@ -120,7 +120,10 @@ int main(int argc, char** argv) {
     KJ_REQUIRE(argc == 2, "usage: conformance-peer CASE");
     auto scenario = loadScenario(argv[1]);
     auto io = kj::setupAsyncIo();
-    if (scenario.role == "caller") {
+    if (scenario.loopbackGate) {
+      auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);
+      runLoopbackServer(*stream, io.waitScope);
+    } else if (scenario.role == "caller") {
       runGatedChain(scenario);
     } else {
       auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);

@@ -30,7 +30,7 @@ def launch(stack, command, endpoint, log):
 
 def run_case(path, adapter, peer, timeout):
     with path.open() as source:
-        role = source.readline().strip()
+        role = source.readline().split()[0]
     command = [adapter, "client", str(path)] if role == "caller" else [adapter, "server"]
     result = {"id": path.stem, "role": role, "status": "fail"}
     with tempfile.TemporaryFile() as adapter_log, tempfile.TemporaryFile() as peer_log:
@@ -98,7 +98,7 @@ def main():
             roles[role] = {"passed": sum(r["status"] == "pass" for r in selected),
                            "selected": len(selected)}
     if args.json:
-        print(json.dumps({"suite": "0.1", "passed": passed, "total": len(results),
+        print(json.dumps({"suite": "0.2", "passed": passed, "total": len(results),
                           "available": len(cases), "roles": roles, "cases": results}, indent=2))
     else:
         for result in results:

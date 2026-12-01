@@ -1,4 +1,4 @@
-# Adapter contract, version 0.1
+# Adapter contract, version 0.2
 
 ## Process and transport
 
@@ -11,29 +11,39 @@ The harness records success only after both processes exit successfully. A timeo
 
 ## Application behavior
 
-A Node carries an immutable unsigned 32-bit value. The bootstrap Node has value zero. Its methods are defined in [conformance.capnp](schema/conformance.capnp).
+Each Node carries an immutable UInt32 value and a mutable UInt32 counter initialized to that value. The bootstrap Node has value zero. Its methods are defined in [conformance.capnp](schema/conformance.capnp).
 
 * `branch(digit)` returns a child Node whose value is `(10 * parentValue + digit) mod 2^32`. For digit 255 the call succeeds and the child field is null.
-* `read()` returns the receiving Node’s value.
+* `read()` returns the receiving Node’s immutable value.
+* `next()` returns the current counter and increments it modulo 2^32 when the call is delivered.
+* `echo(node)` returns the capability passed to it.
+* `invoke(node)` issues one `next()` on the argument at delivery of the outer call, then returns its result or propagates its failure.
 
 ## Case instructions
 
-The first line is the adapter role, either `caller` or `callee`. Each subsequent line is one instruction with decimal unsigned integer operands. Slot 0 holds the bootstrap capability.
+The first line names the adapter role, either `caller` or `callee`. The header `caller loopback` selects a server that controls message delivery. The adapter interprets its instructions exactly as for `caller`. Each subsequent line is one instruction with decimal unsigned integer operands. Slot 0 holds the bootstrap capability.
 
 | Instruction | Action |
 | --- | --- |
 | `branch SLOT DIGIT` | Issue the call on SLOT. Append its promised child to the slot table immediately. DIGIT fits in eight bits. |
 | `read SLOT EXPECTED` | Issue a read on SLOT and expect the given UInt32 value. |
 | `reject SLOT` | Issue a read on SLOT and expect a call failure. Exception text is implementation-specific. |
-| `sync` | Wait for all previously issued branches to succeed and check all outstanding read outcomes. Keep the slots for subsequent instructions. |
+| `local VALUE` | Append a fresh caller-hosted Node with this initial value. |
+| `echo SLOT ARG` | Call echo on SLOT with the capability in ARG. Append the promised Node to the slot table immediately. |
+| `next SLOT EXPECTED` | Call next on SLOT and check its returned counter. |
+| `invoke SLOT ARG EXPECTED` | Call invoke on SLOT with the capability in ARG. Check the returned callback value. |
+| `await SLOT` | Wait for the branch or echo that created SLOT to return successfully. Keep using the original pipeline reference. Other outstanding calls can still be pending. For a local, bootstrap, or previously awaited slot, continue immediately. |
+| `sync` | Check all outstanding call outcomes, including branch and echo completion. Keep the slots for subsequent instructions. |
 
-Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue the dependent calls before waiting for any replies. End of file implies a final sync.
+Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue each call immediately. Only an explicit `await` waits for a particular reply. End of file implies a final sync.
 
 ## Wire observations
 
 For callee cases, the C++ peer drives the script as a normal client and checks the outcomes. For `caller-chain`, the scripted peer answers bootstrap immediately, then holds every branch result until the terminal read arrives. It checks the method, digit, preceding question ID, and child pointer-field transform at each hop. It accepts either a direct call on the bootstrap export or a call pipelined on bootstrap, ignores no-op transforms, and uses question IDs chosen by the adapter. It then returns the actual values and waits for the adapter to finish its checks.
 
-The gated peer currently supports caller files consisting of a single positive chain followed by one read. Callee files accept all four instructions. New wire assertions should identify which event opens a gate and which legal alternatives the assertion accepts. Every transport direction preserves message order.
+The plain `caller` header supports a single positive chain followed by one read. Callee files accept all instructions.
+
+For `caller loopback`, the peer runs an ordinary C++ RPC server behind a gate on its incoming stream. It buffers echo until it observes a next targeting the echo’s promised answer, then delivers only echo. The client can receive the answer identifying its own Node while earlier next calls are still in transit. The script waits for echo, issues more next calls on the same slot, and issues an independent root read as a marker. Receipt of that read opens the gate and delivers all held messages in arrival order. The reported counter values reveal any overtaking. The client may keep proxying calls or shorten the path to its local Node. The callee variant uses a normal client with the same application workload. New wire assertions should identify which event opens a gate and which legal alternatives the assertion accepts. Every transport direction preserves message order.
 
 ## Results
 

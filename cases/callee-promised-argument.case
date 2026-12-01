@@ -1,0 +1,6 @@
+callee
+local 9
+echo 0 1
+invoke 0 2 9
+sync
+next 1 10

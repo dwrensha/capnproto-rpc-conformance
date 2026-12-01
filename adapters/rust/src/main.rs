@@ -1,5 +1,7 @@
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp::Side, twoparty};
-use futures::AsyncReadExt;
+use futures::future::LocalBoxFuture;
+use futures::{AsyncReadExt, FutureExt, TryFutureExt};
+use std::cell::Cell;
 use std::error::Error;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -9,7 +11,17 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 capnp::generated_code!(pub mod conformance_capnp);
 use conformance_capnp::node;
 
-struct Node(u32);
+struct Node {
+    value: u32,
+    counter: Cell<u32>,
+}
+
+fn make_node(value: u32) -> node::Client {
+    capnp_rpc::new_client(Node {
+        value,
+        counter: Cell::new(value),
+    })
+}
 
 impl node::Server for Node {
     async fn branch(
@@ -19,8 +31,8 @@ impl node::Server for Node {
     ) -> capnp::Result<()> {
         let digit = params.get()?.get_digit();
         if digit != 255 {
-            let value = self.0.wrapping_mul(10).wrapping_add(u32::from(digit));
-            results.get().set_child(capnp_rpc::new_client(Node(value)));
+            let value = self.value.wrapping_mul(10).wrapping_add(u32::from(digit));
+            results.get().set_child(make_node(value));
         }
         Ok(())
     }
@@ -30,7 +42,57 @@ impl node::Server for Node {
         _: node::ReadParams,
         mut results: node::ReadResults,
     ) -> capnp::Result<()> {
-        results.get().set_value(self.0);
+        results.get().set_value(self.value);
+        Ok(())
+    }
+
+    async fn next(
+        self: Rc<Self>,
+        _: node::NextParams,
+        mut results: node::NextResults,
+    ) -> capnp::Result<()> {
+        let value = self.counter.get();
+        self.counter.set(value.wrapping_add(1));
+        results.get().set_value(value);
+        Ok(())
+    }
+
+    async fn echo(
+        self: Rc<Self>,
+        params: node::EchoParams,
+        mut results: node::EchoResults,
+    ) -> capnp::Result<()> {
+        results.get().set_node(params.get()?.get_node()?);
+        Ok(())
+    }
+
+    async fn invoke(
+        self: Rc<Self>,
+        params: node::InvokeParams,
+        mut results: node::InvokeResults,
+    ) -> capnp::Result<()> {
+        let reply = params
+            .get()?
+            .get_node()?
+            .next_request()
+            .send()
+            .promise
+            .await?;
+        results.get().set_value(reply.get()?.get_value());
+        Ok(())
+    }
+}
+
+struct Slot {
+    node: node::Client,
+    answer: Option<LocalBoxFuture<'static, capnp::Result<()>>>,
+}
+
+impl Slot {
+    async fn wait(&mut self) -> capnp::Result<()> {
+        if let Some(answer) = self.answer.take() {
+            answer.await?;
+        }
         Ok(())
     }
 }
@@ -38,10 +100,13 @@ impl node::Server for Node {
 async fn run_client(root: node::Client, path: &str) -> Result<(), Box<dyn Error>> {
     let script = std::fs::read_to_string(path)?;
     let mut lines = script.lines();
-    if lines.next() != Some("caller") {
+    if !matches!(lines.next(), Some("caller" | "caller loopback")) {
         return Err("expected caller case".into());
     }
-    let mut slots = vec![root];
+    let mut slots = vec![Slot {
+        node: root,
+        answer: None,
+    }];
     let actions: Vec<_> = lines.collect();
     for batch in actions.split(|line| *line == "sync") {
         run_batch(&mut slots, batch).await?;
@@ -49,40 +114,97 @@ async fn run_client(root: node::Client, path: &str) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-async fn run_batch(slots: &mut Vec<node::Client>, actions: &[&str]) -> Result<(), Box<dyn Error>> {
-    let mut branches = Vec::new();
-    let mut reads = Vec::new();
+async fn run_batch(slots: &mut Vec<Slot>, actions: &[&str]) -> Result<(), Box<dyn Error>> {
+    let mut checks = Vec::new();
     for line in actions {
         let fields: Vec<_> = line.split_whitespace().collect();
-        let source: usize = fields.get(1).ok_or("expected slot")?.parse()?;
-        let node = slots.get(source).ok_or("unknown slot")?;
+        let node = |index: &str| -> Result<_, Box<dyn Error>> {
+            Ok(slots
+                .get(index.parse::<usize>()?)
+                .ok_or("unknown slot")?
+                .node
+                .clone())
+        };
         match fields.as_slice() {
-            ["branch", _, digit] => {
-                let mut request = node.branch_request();
+            ["local", value] => slots.push(Slot {
+                node: make_node(value.parse()?),
+                answer: None,
+            }),
+            ["await", source] => {
+                slots
+                    .get_mut(source.parse::<usize>()?)
+                    .ok_or("unknown slot")?
+                    .wait()
+                    .await?
+            }
+            ["branch", source, digit] => {
+                let mut request = node(source)?.branch_request();
                 request.get().set_digit(digit.parse()?);
                 let reply = request.send();
-                slots.push(reply.pipeline.get_child());
-                branches.push(reply.promise);
+                slots.push(Slot {
+                    node: reply.pipeline.get_child(),
+                    answer: Some(reply.promise.map_ok(drop).boxed_local()),
+                });
             }
-            ["read", _, value] => {
-                reads.push((
-                    node.read_request().send().promise,
-                    Some(value.parse::<u32>()?),
+            ["echo", source, arg] => {
+                let mut request = node(source)?.echo_request();
+                request.get().set_node(node(arg)?);
+                let reply = request.send();
+                slots.push(Slot {
+                    node: reply.pipeline.get_node(),
+                    answer: Some(reply.promise.map_ok(drop).boxed_local()),
+                });
+            }
+            ["read", source, _] | ["reject", source] => {
+                let reply = node(source)?.read_request().send().promise;
+                let expected = fields
+                    .get(2)
+                    .map(|value| value.parse::<u32>())
+                    .transpose()?;
+                checks.push((
+                    reply.map(|r| Ok(r?.get()?.get_value())).boxed_local(),
+                    expected,
+                    *line,
                 ));
             }
-            ["reject", _] => reads.push((node.read_request().send().promise, None)),
+            ["next", source, value] => {
+                let reply = node(source)?.next_request().send().promise;
+                checks.push((
+                    reply.map(|r| Ok(r?.get()?.get_value())).boxed_local(),
+                    Some(value.parse()?),
+                    *line,
+                ));
+            }
+            ["invoke", source, arg, value] => {
+                let mut request = node(source)?.invoke_request();
+                request.get().set_node(node(arg)?);
+                let reply = request.send().promise;
+                checks.push((
+                    reply.map(|r| Ok(r?.get()?.get_value())).boxed_local(),
+                    Some(value.parse()?),
+                    *line,
+                ));
+            }
             _ => return Err(format!("invalid instruction: {line}").into()),
         }
     }
-    for (read, expected) in reads {
-        match (read.await, expected) {
-            (Ok(reply), Some(value)) if reply.get()?.get_value() == value => (),
-            (Err(_), None) => (),
-            _ => return Err(format!("read did not match {expected:?}").into()),
-        }
-    }
-    for branch in branches {
-        branch.await?;
+    futures::future::try_join_all(
+        checks
+            .into_iter()
+            .map(|(reply, expected, line)| async move {
+                let actual: capnp::Result<u32> = reply.await;
+                match (actual, expected) {
+                    (Ok(value), Some(expected)) if value == expected => Ok(()),
+                    (Err(_), None) => Ok(()),
+                    (actual, _) => {
+                        Err::<(), Box<dyn Error>>(format!("{line}: received {actual:?}").into())
+                    }
+                }
+            }),
+    )
+    .await?;
+    for slot in slots {
+        slot.wait().await?;
     }
     Ok(())
 }
@@ -99,7 +221,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let (reader, writer) = tokio::net::UnixStream::from_std(stream)?.compat().split();
     let network = twoparty::VatNetwork::new(reader, writer, side, Default::default());
     if side == Side::Server {
-        let root: node::Client = capnp_rpc::new_client(Node(0));
+        let root: node::Client = make_node(0);
         RpcSystem::new(Box::new(network), Some(root.client)).await?;
     } else {
         let mut rpc = RpcSystem::new(Box::new(network), None);

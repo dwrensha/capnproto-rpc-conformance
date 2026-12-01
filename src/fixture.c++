@@ -1,103 +1,174 @@
 #include "fixture.h"
 #include <capnp/rpc-twoparty.h>
 #include <kj/debug.h>
+#include <charconv>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
 namespace {
 class NodeImpl final: public Node::Server {
 public:
-  explicit NodeImpl(uint32_t value): value(value) {}
+  explicit NodeImpl(uint32_t value): value(value), counter(value) {}
   kj::Promise<void> branch(BranchContext ctx) override {
     auto digit = ctx.getParams().getDigit();
-    if (digit != 255) {
-      ctx.getResults().setChild(kj::heap<NodeImpl>(value * 10u + digit));
-    }
+    if (digit != 255) ctx.getResults().setChild(makeNode(value * 10u + digit));
     return kj::READY_NOW;
   }
   kj::Promise<void> read(ReadContext ctx) override {
     ctx.getResults().setValue(value);
     return kj::READY_NOW;
   }
+  kj::Promise<void> next(NextContext ctx) override {
+    ctx.getResults().setValue(counter++);
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> echo(EchoContext ctx) override {
+    ctx.getResults().setNode(ctx.getParams().getNode());
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> invoke(InvokeContext ctx) override {
+    auto call = ctx.getParams().getNode().nextRequest().send();
+    return call.then([ctx = kj::mv(ctx)](auto response) mutable {
+      ctx.getResults().setValue(response.getValue());
+    });
+  }
 private:
   uint32_t value;
+  uint32_t counter;
 };
+
+uint32_t operand(std::istringstream& fields) {
+  std::string token;
+  fields >> token;
+  uint32_t value;
+  auto end = token.data() + token.size();
+  auto parsed = std::from_chars(token.data(), end, value);
+  KJ_REQUIRE(parsed.ec == std::errc() && parsed.ptr == end, "expected UInt32 operand", token);
+  return value;
+}
+
+struct Slot {
+  Node::Client node;
+  std::optional<kj::Promise<void>> answer;
+
+  void await(kj::WaitScope& wait) {
+    if (answer) {
+      answer->wait(wait);
+      answer.reset();
+    }
+  }
+};
+
+template <typename Response>
+kj::Promise<void> checkValue(Response promise, uint32_t expected, uint32_t slot) {
+  return promise.then([expected, slot](auto response) {
+    KJ_REQUIRE(response.getValue() == expected, "unexpected result", slot,
+               response.getValue(), expected);
+  });
+}
 }  // namespace
+
+Node::Client makeNode(uint32_t value) {
+  return kj::heap<NodeImpl>(value);
+}
 
 Scenario loadScenario(const char* path) {
   std::ifstream input(path);
   Scenario scenario;
-  std::getline(input, scenario.role);
+  std::string line;
+  std::getline(input, line);
+  scenario.loopbackGate = line == "caller loopback";
+  scenario.role = scenario.loopbackGate ? "caller" : line;
   if (scenario.role != "caller" && scenario.role != "callee") {
     throw std::runtime_error("expected caller or callee role in " + std::string(path));
   }
-  unsigned slots = 1;
-  std::string line;
+  size_t slots = 1;
   while (std::getline(input, line)) {
     std::istringstream fields(line);
     std::string op, extra;
-    unsigned source;
-    uint32_t arg = 0;
     fields >> op;
-    if (op == "sync" && !(fields >> extra)) {
-      scenario.steps.push_back({Operation::SYNC, 0, 0});
-      continue;
-    }
-    if (!(fields >> source) || source >= slots ||
-        (op != "reject" && !(fields >> arg)) || fields >> extra) {
-      throw std::runtime_error("invalid case instruction: " + line);
-    }
-    if (op == "branch" && arg <= 255) {
-      scenario.steps.push_back({Operation::BRANCH, source, arg});
-      ++slots;
-    } else if (op == "read" || op == "reject") {
-      scenario.steps.push_back({op == "read" ? Operation::READ : Operation::REJECT, source, arg});
+    auto slot = [&]() {
+      auto index = operand(fields);
+      KJ_REQUIRE(index < slots, "unknown slot", index, line);
+      return index;
+    };
+    Step step;
+    if (op == "sync") step = {Operation::SYNC};
+    else if (op == "local") step = {Operation::LOCAL, 0, operand(fields)};
+    else if (op == "await") step = {Operation::AWAIT, slot()};
+    else if (op == "reject") step = {Operation::REJECT, slot()};
+    else if (op == "read") step = {Operation::READ, slot(), operand(fields)};
+    else if (op == "next") step = {Operation::NEXT, slot(), operand(fields)};
+    else if (op == "echo") step = {Operation::ECHO, slot(), slot()};
+    else if (op == "invoke") step = {Operation::INVOKE, slot(), slot(), operand(fields)};
+    else if (op == "branch") {
+      step = {Operation::BRANCH, slot(), operand(fields)};
+      KJ_REQUIRE(step.arg <= 255, "expected UInt8 digit", line);
     } else {
-      throw std::runtime_error("unknown instruction or invalid argument: " + line);
+      throw std::runtime_error("unknown case instruction: " + line);
     }
+    KJ_REQUIRE(!(fields >> extra), "unexpected operand", line);
+    if (op == "branch" || op == "echo" || op == "local") ++slots;
+    scenario.steps.push_back(step);
   }
   return scenario;
 }
 
 void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScope& wait) {
   capnp::TwoPartyClient rpc(stream);
-  std::vector<Node::Client> nodes;
-  nodes.push_back(rpc.bootstrap().castAs<Node>());
-  std::vector<capnp::RemotePromise<Node::BranchResults>> pendingBranches;
+  std::vector<Slot> slots;
+  slots.push_back({rpc.bootstrap().castAs<Node>(), {}});
   std::vector<kj::Promise<void>> checks;
   auto sync = [&]() {
     for (auto& check: checks) check.wait(wait);
-    for (auto& branch: pendingBranches) branch.wait(wait);
+    for (auto& slot: slots) slot.await(wait);
     checks.clear();
-    pendingBranches.clear();
   };
   for (auto step: scenario.steps) {
-    if (step.op == Operation::SYNC) {
-      sync();
-      continue;
-    }
-    auto& node = nodes.at(step.source);
-    if (step.op == Operation::BRANCH) {
-      auto req = node.branchRequest();
-      req.setDigit(step.arg);
-      auto promise = req.send();
-      nodes.push_back(promise.getChild());
-      pendingBranches.push_back(kj::mv(promise));
-    } else {
-      checks.push_back(node.readRequest().send().then([step](auto response) {
-        KJ_REQUIRE(step.op == Operation::READ, "read unexpectedly succeeded", step.source);
-        KJ_REQUIRE(response.getValue() == step.arg, "read returned wrong value",
-                   step.source, response.getValue(), step.arg);
-      }, [step](kj::Exception&& error) {
-        if (step.op != Operation::REJECT) kj::throwRecoverableException(kj::mv(error));
-      }));
+    auto& node = slots.at(step.source).node;
+    switch (step.op) {
+      case Operation::SYNC: sync(); break;
+      case Operation::AWAIT: slots.at(step.source).await(wait); break;
+      case Operation::LOCAL: slots.push_back({makeNode(step.arg), {}}); break;
+      case Operation::BRANCH: {
+        auto req = node.branchRequest();
+        req.setDigit(step.arg);
+        auto promise = req.send();
+        slots.push_back({promise.getChild(), promise.ignoreResult()});
+        break;
+      }
+      case Operation::ECHO: {
+        auto req = node.echoRequest();
+        req.setNode(slots.at(step.arg).node);
+        auto promise = req.send();
+        slots.push_back({promise.getNode(), promise.ignoreResult()});
+        break;
+      }
+      case Operation::READ:
+        checks.push_back(checkValue(node.readRequest().send(), step.arg, step.source));
+        break;
+      case Operation::REJECT:
+        checks.push_back(node.readRequest().send().then([step](auto) {
+          KJ_FAIL_REQUIRE("read unexpectedly succeeded", step.source);
+        }, [](kj::Exception&&) {}));
+        break;
+      case Operation::NEXT:
+        checks.push_back(checkValue(node.nextRequest().send(), step.arg, step.source));
+        break;
+      case Operation::INVOKE: {
+        auto req = node.invokeRequest();
+        req.setNode(slots.at(step.arg).node);
+        checks.push_back(checkValue(req.send(), step.expected, step.source));
+        break;
+      }
     }
   }
   sync();
 }
 
 void runServer(kj::AsyncIoStream& stream, kj::WaitScope& wait) {
-  capnp::TwoPartyServer server(kj::heap<NodeImpl>(0));
+  capnp::TwoPartyServer server(makeNode(0));
   server.accept(stream).wait(wait);
 }

@@ -1,0 +1,6 @@
+callee
+local 40
+invoke 0 1 40
+invoke 0 1 41
+sync
+next 1 42
