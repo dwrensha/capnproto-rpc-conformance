@@ -74,7 +74,7 @@ func runClient(ctx context.Context, conn *rpc.Conn, root Node, script string) (e
 		}
 		return nil
 	}
-	arity := map[string]int{"sync": 0, "local": 1, "await": 1, "reject": 1, "begin": 1, "branch": 2, "read": 2, "next": 2, "echo": 2, "advance": 2, "invoke": 3}
+	arity := map[string]int{"sync": 0, "local": 1, "await": 1, "reject": 1, "begin": 1, "branch": 2, "read": 2, "next": 2, "echo": 2, "echo-next": 3, "discard-echo": 2, "advance": 2, "invoke": 3}
 	for _, line := range lines[1:] {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -110,7 +110,7 @@ func runClient(ctx context.Context, conn *rpc.Conn, root Node, script string) (e
 			return fmt.Errorf("%s: unknown slot", line)
 		}
 		src := &slots[args[0]]
-		if (op == "echo" || op == "invoke") && uint64(args[1]) >= uint64(len(slots)) {
+		if (op == "echo" || op == "echo-next" || op == "discard-echo" || op == "invoke") && uint64(args[1]) >= uint64(len(slots)) {
 			return fmt.Errorf("%s: unknown argument slot", line)
 		}
 		switch op {
@@ -151,6 +151,38 @@ func runClient(ctx context.Context, conn *rpc.Conn, root Node, script string) (e
 			f, free := src.node.Next(ctx, nil)
 			releases = append(releases, free)
 			checks = append(checks, checkValue(f.Struct, args[1], false, line))
+		case "echo-next":
+			arg := slots[args[1]].node
+			echo, free := src.node.Echo(ctx, func(p Node_echo_Params) error { return p.SetNode(arg.AddRef()) })
+			early, freeEarly := echo.Node().Next(ctx, nil)
+			releases = append(releases, free, freeEarly)
+			returned, err := echo.Struct()
+			if err != nil {
+				return err
+			}
+			if err := checkValue(early.Struct, args[2], false, line)(); err != nil {
+				return err
+			}
+			later, freeLater := returned.Node().Next(ctx, nil)
+			releases = append(releases, freeLater)
+			if err := checkValue(later.Struct, args[2]+1, false, line)(); err != nil {
+				return err
+			}
+		case "discard-echo":
+			pending, cancel := context.WithCancel(ctx)
+			arg := slots[args[1]].node
+			_, free := src.node.Echo(pending, func(p Node_echo_Params) error { return p.SetNode(arg.AddRef()) })
+			marker, done := root.Read(ctx, nil)
+			r, err := marker.Struct()
+			if err == nil && r.Value() != 0 {
+				err = fmt.Errorf("wrong root marker value")
+			}
+			done()
+			cancel()
+			free()
+			if err != nil {
+				return err
+			}
 		case "echo":
 			arg := slots[args[1]].node
 			f, free := src.node.Echo(ctx, func(p Node_echo_Params) error { return p.SetNode(arg.AddRef()) })

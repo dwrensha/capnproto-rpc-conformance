@@ -157,6 +157,9 @@ Scenario loadScenario(const char* path) {
   else if (line == "caller disconnect") scenario.peer = PeerMode::DISCONNECT;
   else if (line == "callee release") scenario.peer = PeerMode::RELEASE_ALIASES;
   else if (line == "caller resolve") scenario.peer = PeerMode::RESOLVE;
+  else if (line == "callee finish-parent") scenario.peer = PeerMode::FINISH_PARENT;
+  else if (line == "caller finish-crossing") scenario.peer = PeerMode::FINISH_CROSSING;
+  else if (line == "caller redirect") scenario.peer = PeerMode::REDIRECT;
   else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
   while (std::getline(input, line)) {
@@ -196,6 +199,8 @@ Scenario loadScenario(const char* path) {
     else if (op == "reject") step = {Operation::REJECT, slot()};
     else if (op == "read") step = {Operation::READ, slot(), operand(fields)};
     else if (op == "next") step = {Operation::NEXT, slot(), operand(fields)};
+    else if (op == "echo-next") step = {Operation::ECHO_NEXT, slot(), slot(), operand(fields)};
+    else if (op == "discard-echo") step = {Operation::DISCARD_ECHO, slot(), slot()};
     else if (op == "echo") step = {Operation::ECHO, slot(), slot()};
     else if (op == "invoke") step = {Operation::INVOKE, slot(), slot(), operand(fields)};
     else if (op == "branch") {
@@ -246,6 +251,24 @@ void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScop
         auto promise = req.send();
         slots.push_back({promise.getChild(), promise.ignoreResult()});
         break;
+      }
+      case Operation::ECHO_NEXT: {
+        auto req = node.echoRequest();
+        req.setNode(slots.at(step.arg).node);
+        auto echo = req.send();
+        auto early = echo.getNode().nextRequest().send();
+        auto returned = echo.wait(wait).getNode();
+        checkValue(kj::mv(early), step.expected, step.source).wait(wait);
+        checkValue(returned.nextRequest().send(), step.expected + 1u, step.source).wait(wait);
+        break;
+      }
+      case Operation::DISCARD_ECHO: {
+        auto req = node.echoRequest();
+        req.setNode(slots.at(step.arg).node);
+        auto pending = req.send();
+        // The root read is acknowledged once the peer has prepared the echo Return.
+        KJ_REQUIRE(slots[0].node.readRequest().send().wait(wait).getValue() == 0);
+        break;  // Drop both the answer and its pipeline.
       }
       case Operation::ECHO: {
         auto req = node.echoRequest();

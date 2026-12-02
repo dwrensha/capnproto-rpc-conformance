@@ -75,3 +75,22 @@ with tempfile.TemporaryDirectory() as directory:
     assert result.returncode == 1 and case["status"] == "fail", case
     assert case["peer_log"].count("until disconnect") == 3, case
     assert case["adapter_log"], case
+
+    # Retain the echo result through the final read. The retained root still
+    # works, but the independent credit on the discarded export is outstanding.
+    script.write_text("caller finish-crossing\nnext 0 0\nsync\necho 0 0\nread 0 0\n"
+                      "read 0 0\nnext 0 1\nread 0 0\n")
+    result = subprocess.run(
+        [runner, "--adapter", str(adapter), "--case", "caller-finish-crossing",
+         "--json", "--timeout", "1"], stdout=subprocess.PIPE, timeout=4)
+    case = json.loads(result.stdout)["cases"][0]
+    assert result.returncode == 1 and case["status"] == "timeout", case
+    assert "waiting for discarded echo reference" in case["peer_log"], case
+
+    script.write_text("caller redirect\nlocal 40\ninvoke 0 1 40\nsync\necho-next 0 0 1\n")
+    result = subprocess.run(
+        [runner, "--adapter", str(adapter), "--case", "caller-redirected-result",
+         "--json", "--timeout", "3"], stdout=subprocess.PIPE, timeout=5)
+    case = json.loads(result.stdout)["cases"][0]
+    assert result.returncode == 1 and case["status"] == "fail", case
+    assert "unexpected result" in case["adapter_log"] and "redirects to question" in case["peer_log"], case

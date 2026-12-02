@@ -1,6 +1,6 @@
 # RPC coverage ledger
 
-## Executable in version 0.5
+## Executable in version 0.6
 
 | Case | Adapter role | Rule and observable |
 | --- | --- | --- |
@@ -23,8 +23,11 @@
 | caller-resolve-reject / callee-resolve-reject | Caller / callee | A second promise breaks. Reads issued before, between, and after the two resolutions all fail. The independent destination and root remain usable. |
 | callee-resolve-pipeline-chain | Callee | Pipeline a branch, a second branch, and a leaf read on an exported promise before resolving it. The leaf read must return 4047. |
 | callee-stream-order | Callee | Hold the first streaming write open with a callback. An ordinary total issued behind three writes must observe all of them and return 7. |
+| callee-finish-parent | Callee | Finish an unresolved branch while its pipelined read is outstanding. Fulfilling the parent promise must deliver the read to child 404. |
+| caller-finish-crossing | Caller | Hold a capability-bearing Return across application discard. The independent root still advances, and Finish or Release retires the discarded export exactly once. |
+| caller-redirected-result | Caller | Explicitly tail-call a callback after observing a pipelined next. Check the matching redirected return and acknowledgement. Calls through the pipeline, actual result, and original root advance the same counter. |
 
-The normative wire definitions for these cases are Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Release, Exception.Type, Resolve, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
+The normative wire definitions for these cases include Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Release, Exception.Type, Resolve, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
 
 ## Regression provenance
 
@@ -36,17 +39,18 @@ The normative wire definitions for these cases are Bootstrap, Call.target, Promi
 | [Rust redirected-call fix](https://github.com/capnproto/capnproto-rust/commit/284df7a0ce27932598d8dc6a8b0e15a6c2c7bcf1) | `caller-loopback-order` exercises C++ forwarding a pipelined call back to the Rust caller. | Verified against C++ 1.1.0 with the published Rust crates. The case timed out on 0.28.1 and passed on 0.28.2. |
 | [Rust exported promise chain, 0.20.1](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md) | The callee promise cases resolve an exported promise to another promise. | Verified on the current adapters. The historical Rust version pair is untested. |
 | [Rust streaming ordering, 0.25.1](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md) | callee-stream-order checks the total while the first write is delayed. | The same adapter source returned 6 on 0.25.0 and the expected 7 on 0.25.1. |
+| [Rust release-on-cancel test sketch](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/test/test.rs#L567) | caller-finish-crossing places the discard between two wire events and tracks the discarded result reference. | C++, Rust, and Go sent Finish before delivery of the held Return in observed runs. A separate caller that deferred retirement until delivery also passed. |
 
 ## Observed interoperability results
 
-| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | `caller-loopback-order` |
-| --- | --- | --- | --- | --- | --- |
-| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | Passed |
-| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | Timed out |
-| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | 15/15 | 21/21 | Passed |
-| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | Failed |
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | Suite 0.6 | `caller-loopback-order` |
+| --- | --- | --- | --- | --- | --- | --- |
+| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Timed out |
+| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | Passed |
+| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | Failed |
 
-Go v3.1.0-alpha.2 reports an unhandled `takeFromOtherQuestion` return from the C++ peer in caller-loopback-order. All six cases added in 0.5 pass.
+Go v3.1.0-alpha.2 reports an unhandled `takeFromOtherQuestion` return from the C++ peer in both caller-loopback-order and caller-redirected-result. The standalone case times out on Rust 0.28.1 and passes on 0.28.2.
 
 On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust with `sendResultsTo.yourself`. C++ then redirected the results with `takeFromOtherQuestion`. Rust left the completion future unpolled, so the caller waited until the deadline. The same workload also timed out against an ordinary C++ server with the gate removed and completed against an ordinary Rust server.
 
@@ -59,8 +63,8 @@ Rust 0.28.2 drives the redirected call to completion and sends `resultsSentElsew
 | Callbacks and cap tables | Retain a callback across separate calls and verify independent lifetimes when one of several aliases is released. |
 | Promises and Resolve | Release the last import while its resolution is in flight. Check the lifetime of the resolved capability. |
 | Embargo and path shortening | Exercise promise rejection during path shortening and independent traffic on an unrelated capability. |
-| Finish, Release, and lifetime | Exercise Finish crossing an outstanding Return and the implicit release of result capabilities. |
-| Tail calls | Results redirected to another question satisfy the original caller, including calls pipelined on its results. |
+| Finish, Release, and lifetime | Exercise cancellation of a callback that still owns capability arguments. |
+| Tail calls | Propagate an exception through a redirected result and its dependents. |
 | Shutdown | Disconnect during a callback. Verify a second live connection continues to work. |
 | Streaming | Propagate a streaming call failure to a subsequent call on the same capability. |
 | Persistence and multi-vat profiles | Restore a saved capability across connections. Exercise three-party handoff with each vat under test and check delivery across the handoff. Define the transport profile for each case. |

@@ -29,7 +29,7 @@ adapters/go/generate.sh
 build/rpc-conformance --adapter build/go-adapter
 ```
 
-Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 and the pinned Rust capnp-rpc 0.28.2 adapter both pass all 21 cases in suite version 0.5. Go v3.1.0-alpha.2 passes 20/21. Its caller reports an unhandled redirected return in `caller-loopback-order`.
+Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 and the pinned Rust capnp-rpc 0.28.2 adapter both pass all 24 cases in suite version 0.6. Go v3.1.0-alpha.2 passes 22/24. Its caller reports an unhandled redirected return in `caller-loopback-order` and `caller-redirected-result`.
 
 ## Add an implementation or case
 

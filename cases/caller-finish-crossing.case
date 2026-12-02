@@ -1,0 +1,9 @@
+caller finish-crossing
+next 0 0
+sync
+discard-echo 0 0
+read 0 0
+sync
+next 0 1
+sync
+read 0 0

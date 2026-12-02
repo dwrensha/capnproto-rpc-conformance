@@ -5,6 +5,7 @@
 #include <kj/debug.h>
 #include <deque>
 #include <iostream>
+#include <optional>
 
 namespace {
 using capnp::rpc::Message;
@@ -12,9 +13,10 @@ using Incoming = kj::Maybe<capnp::MessageReaderAndFds>;
 
 // Delay delivery on the adapter -> server direction only. The ordinary RPC server
 // handles forwarding, reference counts, and either peer's choice of routing.
-class LoopbackGate final: public capnp::MessageStream {
+class EchoGate final: public capnp::MessageStream {
 public:
-  explicit LoopbackGate(kj::AsyncIoStream& socket): wire(socket) {}
+  enum class Schedule { LOOPBACK, REDIRECT };
+  EchoGate(kj::AsyncIoStream& socket, Schedule schedule): schedule(schedule), wire(socket) {}
 
   kj::Promise<Incoming> tryReadMessage(kj::ArrayPtr<kj::AutoCloseFd>, capnp::ReaderOptions options,
                                       kj::ArrayPtr<capnp::word>) override {
@@ -24,6 +26,10 @@ public:
         -> kj::Promise<Incoming> {
       KJ_IF_MAYBE(item, incoming) {
         auto msg = item->reader->getRoot<Message>();
+        if (msg.isReturn() && msg.getReturn().isResultsSentElsewhere() &&
+            redirectQuestion == msg.getReturn().getAnswerId()) {
+          acknowledged = true;
+        }
         if (opened()) return kj::mv(incoming);
         if (stage == Stage::BEFORE_ECHO) {
           if (!isNodeCall(msg, 3)) return kj::mv(incoming);
@@ -34,10 +40,14 @@ public:
           KJ_REQUIRE(target.isPromisedAnswer() &&
                      target.getPromisedAnswer().getQuestionId() == echoQuestion,
                      "early next must target echo's promised answer");
-          stage = Stage::NEED_MARKER;
+          if (schedule == Schedule::LOOPBACK) {
+            stage = Stage::NEED_MARKER;
+            std::cerr << "Releasing echo; holding forwarded calls until root read\n";
+          } else {
+            stage = Stage::OPEN;
+          }
           held.push_back(kj::mv(*item));
-          std::cerr << "Releasing echo; holding forwarded calls until root read\n";
-          return pop();  // Only the echo reaches the server. It can now return the local cap.
+          return pop();
         } else if (stage == Stage::NEED_MARKER && isNodeCall(msg, 1)) {
           stage = Stage::OPEN;
           std::cerr << "Root read arrived; releasing " << held.size() + 1
@@ -53,13 +63,13 @@ public:
 
   kj::Promise<void> writeMessage(kj::ArrayPtr<const int> fds,
       kj::ArrayPtr<const kj::ArrayPtr<const capnp::word>> segments) override {
-    observeReturn(segments);
+    observeOutgoing(segments);
     return wire.writeMessage(fds, segments);
   }
 
   kj::Promise<void> writeMessages(
       kj::ArrayPtr<kj::ArrayPtr<const kj::ArrayPtr<const capnp::word>>> messages) override {
-    for (auto segments: messages) observeReturn(segments);
+    for (auto segments: messages) observeOutgoing(segments);
     return wire.writeMessages(messages);
   }
 
@@ -67,12 +77,21 @@ public:
   kj::Promise<void> end() override { return wire.end(); }
   bool opened() const { return stage == Stage::OPEN; }
 
+  bool completedRedirect() const { return opened() && claimed && acknowledged; }
+
 private:
-  static void observeReturn(kj::ArrayPtr<const kj::ArrayPtr<const capnp::word>> segments) {
+  void observeOutgoing(kj::ArrayPtr<const kj::ArrayPtr<const capnp::word>> segments) {
     capnp::SegmentArrayMessageReader reader(segments);
     auto msg = reader.getRoot<Message>();
+    if (schedule == Schedule::REDIRECT && isNodeCall(msg, 3) &&
+        msg.getCall().getSendResultsTo().isYourself()) {
+      redirectQuestion = msg.getCall().getQuestionId();
+    }
     if (msg.isReturn() && msg.getReturn().isTakeFromOtherQuestion()) {
       auto reply = msg.getReturn();
+      if (reply.getAnswerId() == echoQuestion && redirectQuestion == reply.getTakeFromOtherQuestion()) {
+        claimed = true;
+      }
       std::cerr << "Return for question " << reply.getAnswerId()
                 << " redirects to question " << reply.getTakeFromOtherQuestion() << "\n";
     }
@@ -90,17 +109,51 @@ private:
   }
 
   enum class Stage { BEFORE_ECHO, NEED_PIPELINE, NEED_MARKER, OPEN };
+  Schedule schedule;
+  std::optional<uint32_t> redirectQuestion;
+  bool claimed = false;
+  bool acknowledged = false;
   Stage stage = Stage::BEFORE_ECHO;
   uint32_t echoQuestion = 0;
   capnp::AsyncIoMessageStream wire;
   std::deque<capnp::MessageReaderAndFds> held;
 };
+
+// The first invoke registers a callback and calls it once. Tail-calling its
+// echo(root) makes the redirected result point to this peer's own root.
+class RedirectRoot final: public Node::Server {
+  Node::Client callback = nullptr;
+  uint32_t counter = 0;
+  kj::Promise<void> invoke(InvokeContext ctx) override {
+    callback = ctx.getParams().getNode();
+    return callback.nextRequest().send().then([ctx = kj::mv(ctx)](auto response) mutable {
+      ctx.getResults().setValue(response.getValue());
+    });
+  }
+  kj::Promise<void> echo(EchoContext ctx) override {
+    auto req = callback.echoRequest();
+    req.setNode(ctx.getParams().getNode());
+    return ctx.tailCall(kj::mv(req));
+  }
+  kj::Promise<void> next(NextContext ctx) override {
+    ctx.getResults().setValue(counter++);
+    return kj::READY_NOW;
+  }
+};
 }  // namespace
 
 void runLoopbackServer(kj::AsyncIoStream& stream, kj::WaitScope& wait) {
-  LoopbackGate gate(stream);
+  EchoGate gate(stream, EchoGate::Schedule::LOOPBACK);
   capnp::TwoPartyVatNetwork network(gate, capnp::rpc::twoparty::Side::SERVER);
   auto rpc = capnp::makeRpcServer(network, makeNode(0));
   network.onDisconnect().wait(wait);
   KJ_REQUIRE(gate.opened(), "disconnected before completing the loopback schedule");
+}
+
+void runRedirectServer(kj::AsyncIoStream& stream, kj::WaitScope& wait) {
+  EchoGate gate(stream, EchoGate::Schedule::REDIRECT);
+  capnp::TwoPartyVatNetwork network(gate, capnp::rpc::twoparty::Side::SERVER);
+  auto rpc = capnp::makeRpcServer(network, Node::Client(kj::heap<RedirectRoot>()));
+  network.onDisconnect().wait(wait);
+  KJ_REQUIRE(gate.completedRedirect(), "expected matching redirected echo and resultsSentElsewhere");
 }

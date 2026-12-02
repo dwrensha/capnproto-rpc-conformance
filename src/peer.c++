@@ -473,6 +473,190 @@ void runReleaseAliases(const Scenario& scenario) {
   release(exports[2], 1);
 }
 
+// Keep the begin answer alive so its pending field can be addressed regardless
+// of whether the implementation exported it as a promise or a forwarding proxy.
+void runFinishParent(const Scenario& scenario) {
+  const auto& steps = scenario.steps;
+  KJ_REQUIRE(steps.size() == 4 && steps[0].op == Operation::BEGIN && steps[0].source == 0 &&
+             steps[1].op == Operation::BRANCH && steps[1].source == 1 &&
+             steps[2].op == Operation::READ && steps[2].source == 3 &&
+             steps[3].op == Operation::ADVANCE && steps[3].source == 0 &&
+             steps[3].arg == static_cast<uint32_t>(Node::Stage::FULFILL));
+  sendMessage([](Message::Builder m) { m.initBootstrap().setQuestionId(0); });
+  auto waitResults = [](uint32_t id) {
+    receiveReturn([id](capnp::rpc::Return::Reader ret) {
+      KJ_REQUIRE(ret.getAnswerId() == id && ret.isResults(), "failed setup", id);
+    });
+  };
+  waitResults(0);
+  auto callOnAnswer = [](Message::Builder m, uint32_t id, uint16_t method,
+                         uint32_t parent, bool child) {
+    auto call = m.initCall();
+    call.setQuestionId(id);
+    call.setInterfaceId(capnp::typeId<Node>());
+    call.setMethodId(method);
+    auto target = call.initTarget().initPromisedAnswer();
+    target.setQuestionId(parent);
+    if (child) target.initTransform(1)[0].setGetPointerField(0);
+    return call.initParams().getContent();
+  };
+  sendMessage([&](Message::Builder m) {
+    callOnAnswer(m, 1, 5, 0, false).initAs<Node::BeginParams>();
+  });
+  waitResults(1);
+  sendMessage([&](Message::Builder m) {
+    callOnAnswer(m, 2, 0, 1, true).initAs<Node::BranchParams>().setDigit(steps[1].arg);
+  });
+  sendMessage([&](Message::Builder m) {
+    callOnAnswer(m, 3, 1, 2, true).initAs<Node::ReadParams>();
+  });
+  finish(2);
+  sendMessage([&](Message::Builder m) {
+    callOnAnswer(m, 4, 6, 0, false).initAs<Node::AdvanceParams>().setStage(Node::Stage::FULFILL);
+  });
+  bool seen[5] = {};
+  while (!seen[2] || !seen[3] || !seen[4]) {
+    receiveReturn([&](capnp::rpc::Return::Reader ret) {
+      auto id = ret.getAnswerId();
+      KJ_REQUIRE(id >= 2 && id <= 4 && !seen[id], "unexpected Return", id);
+      seen[id] = true;
+      if (id == 2) {
+        KJ_REQUIRE(ret.isResults() || ret.isCanceled(), "unexpected discarded branch outcome");
+      } else {
+        KJ_REQUIRE(ret.isResults(), "live question failed after parent Finish", id);
+        if (id == 3) {
+          auto value = ret.getResults().getContent().getAs<Node::ReadResults>().getValue();
+          KJ_REQUIRE(value == steps[2].arg, "wrong pipelined child after Finish", value);
+        }
+        finish(id);
+      }
+    });
+  }
+  finish(1);
+  finish(0);
+}
+
+// Export ID 0 is the retained root. ID 1 independently designates the same
+// object and appears exactly once, in the discarded echo result.
+void runFinishCrossing() {
+  enum class Phase { FIRST_NEXT, ECHO, BEFORE_DISCARD, AFTER_DISCARD, SECOND_NEXT, FINAL_READ, DONE };
+  Phase phase = Phase::FIRST_NEXT;
+  std::optional<uint32_t> bootstrap, echo, finalRead;
+  bool bootstrapFinished = false;
+  bool rootReleased = false;
+  bool echoFinished = false;
+  bool aliasReleased = false;
+  bool delivered = false;
+  bool completed = false;
+  uint32_t counter = 0;
+  capnp::MallocMessageBuilder held;
+  auto deliver = [&]() {
+    if (!delivered) {
+      capnp::writeMessageToFd(STDOUT_FILENO, held);
+      delivered = true;
+    }
+  };
+  auto readResult = [](uint32_t question) {
+    sendResults(question, [](Payload::Builder p) { p.getContent().initAs<Node::ReadResults>(); });
+  };
+
+  kj::FdInputStream fd(STDIN_FILENO);
+  kj::BufferedInputStreamWrapper input(fd);
+  while (input.tryGetReadBuffer().size() > 0) {
+    capnp::InputStreamMessageReader incoming(input);
+    auto m = incoming.getRoot<Message>();
+    if (m.isBootstrap()) {
+      KJ_REQUIRE(!bootstrap, "duplicate bootstrap");
+      bootstrap = m.getBootstrap().getQuestionId();
+      returnNode(*bootstrap, 0, true);
+    } else if (m.isFinish()) {
+      auto f = m.getFinish();
+      if (!bootstrapFinished && bootstrap == f.getQuestionId()) {
+        bootstrapFinished = true;
+        if (f.getReleaseResultCaps()) {
+          KJ_REQUIRE(!rootReleased, "root released twice");
+          rootReleased = true;
+        }
+      } else if (!echoFinished && echo == f.getQuestionId()) {
+        KJ_REQUIRE(phase != Phase::BEFORE_DISCARD, "echo finished before discard barrier");
+        echoFinished = true;
+        if (f.getReleaseResultCaps()) {
+          KJ_REQUIRE(!aliasReleased, "discarded echo released twice");
+          aliasReleased = true;
+        }
+        std::cerr << "Echo Finish " << (delivered ? "after" : "before") << " Return delivery\n";
+        deliver();
+      }
+    } else if (m.isRelease()) {
+      auto r = m.getRelease();
+      KJ_REQUIRE(r.getReferenceCount() == 1, "wrong release count", r.getId());
+      if (r.getId() == 0) {
+        KJ_REQUIRE(!rootReleased, "root released twice");
+        rootReleased = true;
+      } else {
+        KJ_REQUIRE(r.getId() == 1 && delivered && !aliasReleased, "unexpected Release", r.getId());
+        aliasReleased = true;
+      }
+    } else if (m.isAbort() && completed) {
+      break;  // Some runtimes send Abort during connection teardown.
+    } else {
+      KJ_REQUIRE(m.isCall() && bootstrap.has_value(), "expected a root call",
+                 static_cast<unsigned>(m.which()));
+      auto call = m.getCall();
+      auto target = call.getTarget();
+      checkTarget(target, *bootstrap, true);
+      KJ_REQUIRE(target.isImportedCap() ? !rootReleased : !bootstrapFinished, "root reference expired");
+      KJ_REQUIRE(call.getInterfaceId() == capnp::typeId<Node>() && call.getSendResultsTo().isCaller());
+      auto id = call.getQuestionId();
+      switch (phase) {
+        case Phase::FIRST_NEXT:
+        case Phase::SECOND_NEXT:
+          KJ_REQUIRE(call.getMethodId() == 2, "expected next on the retained root");
+          if (phase == Phase::SECOND_NEXT) deliver();  // Allow deferred Finish.
+          sendResults(id, [&](Payload::Builder p) {
+            p.getContent().initAs<Node::NextResults>().setValue(counter++);
+          });
+          phase = counter == 1 ? Phase::ECHO : Phase::FINAL_READ;
+          break;
+        case Phase::ECHO: {
+          KJ_REQUIRE(call.getMethodId() == 3 && call.getParams().getContent()
+                     .getAs<Node::EchoParams>().hasNode(), "expected echo(root)");
+          echo = id;
+          auto ret = held.initRoot<Message>().initReturn();
+          ret.setAnswerId(id);
+          auto p = ret.initResults();
+          capnp::BuilderCapabilityTable caps;
+          caps.imbue(p.getContent()).initAs<Node::EchoResults>().setNode(makeNode(0));
+          p.initCapTable(1)[0].setSenderHosted(1);
+          phase = Phase::BEFORE_DISCARD;
+          break;
+        }
+        case Phase::BEFORE_DISCARD:
+        case Phase::AFTER_DISCARD:
+          KJ_REQUIRE(call.getMethodId() == 1, "expected a discard barrier");
+          // The second round trip lets the runtime flush asynchronous cancellation.
+          readResult(id);
+          phase = phase == Phase::BEFORE_DISCARD ? Phase::AFTER_DISCARD : Phase::SECOND_NEXT;
+          break;
+        case Phase::FINAL_READ:
+          KJ_REQUIRE(call.getMethodId() == 1, "expected final root read");
+          if (!echoFinished || !aliasReleased) {
+            std::cerr << "Final read waiting for discarded echo reference\n";
+          }
+          finalRead = id;
+          phase = Phase::DONE;
+          break;
+        case Phase::DONE: KJ_FAIL_REQUIRE("unexpected call after final root read");
+      }
+    }
+    if (finalRead && echoFinished && aliasReleased && !completed) {
+      readResult(*finalRead);
+      completed = true;
+    }
+  }
+  KJ_REQUIRE(completed, "disconnected before accounting for discarded result");
+}
+
 void shutdownWrites() {
   if (shutdown(STDOUT_FILENO, SHUT_WR) < 0) {
     throw std::system_error(errno, std::generic_category(), "shutdown");
@@ -504,6 +688,19 @@ int main(int argc, char** argv) {
       case PeerMode::CLIENT: {
         auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);
         runClient(scenario, *stream, io.waitScope);
+        break;
+      }
+      case PeerMode::FINISH_PARENT:
+        runFinishParent(scenario);
+        shutdownWrites();
+        waitForDisconnect();
+        break;
+      case PeerMode::FINISH_CROSSING:
+        runFinishCrossing();
+        break;
+      case PeerMode::REDIRECT: {
+        auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);
+        runRedirectServer(*stream, io.waitScope);
         break;
       }
       case PeerMode::RESOLVE:

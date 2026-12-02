@@ -1,4 +1,4 @@
-# Adapter contract, version 0.5
+# Adapter contract, version 0.6
 
 ## Process and transport
 
@@ -35,6 +35,8 @@ The first word of the header names the adapter role, either `caller` or `callee`
 | `unknown-child SLOT` | Like `unknown`, with a caller that expects a Node in pointer field 0 of the result. Append the promised Node immediately so later calls can target it while the parent is pending. Used only with the plain `callee` header. |
 | `local VALUE` | Append a fresh caller-hosted Node with this initial value. |
 | `echo SLOT ARG` | Call echo on SLOT with the capability in ARG. Append the promised Node to the slot table immediately. |
+| `discard-echo SLOT ARG` | Send echo on SLOT with ARG. While holding its pending answer, issue and await a root read and check that it returns zero. Discard the echo answer and pipeline, requesting cancellation if the API supports it. Continue without waiting for the echo result. |
+| `echo-next SLOT ARG EXPECTED` | Send echo on SLOT with ARG. Immediately issue next through its promised Node. Obtain the Node from the actual echo response and check the pipelined next against EXPECTED. Then issue next on the returned Node and check EXPECTED + 1 modulo 2^32. |
 | `next SLOT EXPECTED` | Call next on SLOT and check its returned counter. |
 | `invoke SLOT ARG EXPECTED` | Call invoke on SLOT with the capability in ARG. Check the returned callback value. |
 | `await SLOT` | Wait for the branch or echo that created SLOT to return successfully. Keep using the original pipeline reference. Other outstanding calls can still be pending. For a local, bootstrap, or previously awaited slot, continue immediately. |
@@ -43,7 +45,7 @@ The first word of the header names the adapter role, either `caller` or `callee`
 | `stream-batch SLOT` | Callee cases only. On a fresh Node in SLOT send streaming writes of 1, 2, and 4, with a caller-hosted read gate on the first write. Issue total before opening the gate. After the callback arrives, open the gate, check that total returns 7, and check write completion. |
 | `sync` | Check all outstanding call outcomes, including branch and echo completion. Keep the slots for subsequent instructions. |
 
-Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue each call immediately. The explicit barriers are `await`, `begin`, `advance`, and the callee-only `stream-batch` workload. End of file implies a final sync.
+Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue each call immediately. The explicit barriers are `await`, `begin`, `advance`, `discard-echo`, `echo-next`, and the callee-only `stream-batch` workload. End of file implies a final sync.
 
 ## Wire observations
 
@@ -62,6 +64,12 @@ For `caller disconnect`, the peer answers a root read successfully. After the fi
 For `callee release`, the peer obtains three bootstrap references. It finishes each question with `releaseResultCaps = false` and calls `next` on the first reference. It then releases the first two references. When they share an export ID it sends one `Release` with count two. Otherwise it releases each ID separately. The second `next` uses the third reference and must observe the increment made by the first call.
 
 For `caller resolve`, begin returns P as a `senderPromise` and D as a `senderHosted` capability. The peer sends a Resolve from P to a second promise Q before acknowledging the first advance. Before acknowledging the terminal advance, it sends another Resolve from Q to D or an exception. Requests routed through pending promises are held until that terminal step. The peer also accepts calls forwarded through earlier references. A final root read marks the end, after the caller has checked all results and the counter on D. The corresponding callee cases exercise the exporter through its public API and check application outcomes.
+
+For `callee finish-parent`, the peer targets the pending Node from begin with a branch and pipelines a read through the branch’s child. It sends Finish for the branch before advancing the root to fulfill the promise. The peer accepts canceled or successful completion of the discarded branch and checks the live read independently. The adapter may return the three outstanding answers in any order.
+
+For `caller finish-crossing`, the peer prepares the echo Return with a fresh export ID for the same root. Acknowledging the first root read lets the caller discard the question. A second root read allows asynchronous cancellation to run while the Return is held. The peer delivers the Return when it receives the echo Finish, or when the retained root receives its next call if the runtime defers Finish. The caller must observe the original root counter advance. The final read completes when the peer has received Finish and accounted for the discarded export exactly once via `releaseResultCaps` or a separate Release. The peer checks for duplicate releases through teardown.
+
+For `caller redirect`, an invoke registers a caller-hosted callback and advances its counter from 40 to 41. The peer holds a subsequent echo(root) until it sees a next pipelined on the echo result. It then releases both calls and tail-calls the callback’s echo(root). The gate verifies that the outbound call has `sendResultsTo.yourself`, the original echo Return claims that question with `takeFromOtherQuestion`, and the adapter returns `resultsSentElsewhere` for it. The pipelined next, the next through the actual returned Node, and a direct root next must yield 0, 1, and 2 respectively. This schedule allows the acknowledgement to arrive on either side of the claim.
 
 ## Results
 

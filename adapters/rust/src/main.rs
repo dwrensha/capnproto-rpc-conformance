@@ -257,6 +257,35 @@ async fn run_batch(slots: &mut Vec<Slot>, actions: &[&str]) -> Result<(), Box<dy
                     answer: Some(reply.promise.map_ok(drop).boxed_local()),
                 });
             }
+            ["echo-next", source, arg, expected] => {
+                let expected: u32 = expected.parse()?;
+                let mut req = node(source)?.echo_request();
+                req.get().set_node(node(arg)?);
+                let echo = req.send();
+                let early = echo.pipeline.get_node().next_request().send().promise;
+                let returned = echo.promise.await?.get()?.get_node()?;
+                let first = early.await?.get()?.get_value();
+                let second = returned
+                    .next_request()
+                    .send()
+                    .promise
+                    .await?
+                    .get()?
+                    .get_value();
+                if (first, second) != (expected, expected.wrapping_add(1)) {
+                    return Err(format!("{line}: received {first}, {second}").into());
+                }
+            }
+            ["discard-echo", source, arg] => {
+                let mut request = node(source)?.echo_request();
+                request.get().set_node(node(arg)?);
+                let pending = request.send();
+                let marker = node("0")?.read_request().send().promise.await?;
+                if marker.get()?.get_value() != 0 {
+                    return Err("wrong root marker value".into());
+                }
+                drop(pending);
+            }
             ["echo", source, arg] => {
                 let mut request = node(source)?.echo_request();
                 request.get().set_node(node(arg)?);
