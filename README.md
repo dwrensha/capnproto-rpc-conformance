@@ -21,7 +21,15 @@ cargo build --locked --manifest-path adapters/rust/Cargo.toml
 build/rpc-conformance --adapter adapters/rust/target/debug/rust-adapter
 ```
 
-Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 and the pinned Rust capnp-rpc 0.28.2 adapter both pass all 15 cases in suite version 0.4.
+To build the Go adapter with Go 1.23 or later, generate bindings from the shared schema and compile the adapter. The generator uses the same pinned module as the adapter.
+
+```sh
+adapters/go/generate.sh
+(cd adapters/go && go build -o ../../build/go-adapter .)
+build/rpc-conformance --adapter build/go-adapter
+```
+
+Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 and the pinned Rust capnp-rpc 0.28.2 adapter both pass all 21 cases in suite version 0.5. Go v3.1.0-alpha.2 passes 20/21. Its caller reports an unhandled redirected return in `caller-loopback-order`.
 
 ## Add an implementation or case
 

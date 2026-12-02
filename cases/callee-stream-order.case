@@ -1,0 +1,4 @@
+callee
+branch 0 4
+await 1
+stream-batch 1

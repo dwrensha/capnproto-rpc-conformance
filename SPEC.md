@@ -1,4 +1,4 @@
-# Adapter contract, version 0.4
+# Adapter contract, version 0.5
 
 ## Process and transport
 
@@ -18,10 +18,13 @@ Each Node carries an immutable UInt32 value and a mutable UInt32 counter initial
 * `next()` returns the current counter and increments it modulo 2^32 when the call is delivered.
 * `echo(node)` returns the capability passed to it.
 * `invoke(node)` issues one `next()` on the argument at delivery of the outer call, then returns its result or propagates its failure.
+* `begin()` creates a pending Node capability and a concrete destination Node initialized to 40. Return both immediately. The receiver keeps the resolver and destination. Only one resolution sequence is active on a Node at a time.
+* `advance(chain)` resolves the current promise to a fresh pending Node promise and retains its resolver. `advance(fulfill)` resolves the current promise to the destination. `advance(reject)` breaks the current promise with a call failure. Either terminal step ends the sequence.
+* Each Node has a separate UInt32 sum initialized to zero. The streaming method `write(amount, gate)` first awaits a read on the gate if present, then adds the amount modulo 2^32. The ordinary method `total()` returns the sum.
 
 ## Case instructions
 
-The first word of the header names the adapter role, either `caller` or `callee`. A second word selects a peer schedule. Caller adapters interpret the instructions the same way for all schedules. Each subsequent line is one instruction with decimal unsigned integer operands. Slot 0 holds the bootstrap capability.
+The first word of the header names the adapter role, either `caller` or `callee`. A second word selects a peer schedule. Caller adapters interpret the instructions the same way for all schedules. Each subsequent line is one instruction with decimal unsigned integer operands or a named resolution stage. Slot 0 holds the bootstrap capability.
 
 | Instruction | Action |
 | --- | --- |
@@ -35,9 +38,12 @@ The first word of the header names the adapter role, either `caller` or `callee`
 | `next SLOT EXPECTED` | Call next on SLOT and check its returned counter. |
 | `invoke SLOT ARG EXPECTED` | Call invoke on SLOT with the capability in ARG. Check the returned callback value. |
 | `await SLOT` | Wait for the branch or echo that created SLOT to return successfully. Keep using the original pipeline reference. Other outstanding calls can still be pending. For a local, bootstrap, or previously awaited slot, continue immediately. |
+| `begin SLOT` | Wait for begin on SLOT to return. Append the pending capability and the independent destination from the response as two consecutive slots. Keep the original pending reference throughout the case. |
+| `advance SLOT STAGE` | Issue advance on SLOT and wait for its acknowledgement. STAGE is `chain`, `fulfill`, or `reject`. Earlier calls in the batch may still be outstanding. |
+| `stream-batch SLOT` | Callee cases only. On a fresh Node in SLOT send streaming writes of 1, 2, and 4, with a caller-hosted read gate on the first write. Issue total before opening the gate. After the callback arrives, open the gate, check that total returns 7, and check write completion. |
 | `sync` | Check all outstanding call outcomes, including branch and echo completion. Keep the slots for subsequent instructions. |
 
-Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue each call immediately. Only an explicit `await` waits for a particular reply. End of file implies a final sync.
+Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue each call immediately. The explicit barriers are `await`, `begin`, `advance`, and the callee-only `stream-batch` workload. End of file implies a final sync.
 
 ## Wire observations
 
@@ -54,6 +60,8 @@ For `callee reuse`, each batch contains a root branch and a read on its promised
 For `caller disconnect`, the peer answers a root read successfully. After the first sync it holds every read in the next batch. Receipt of the last read closes the socket with all those questions outstanding. The caller must observe a failure for each one, sync, and observe another failure on the same root after disconnect. The peer sends no individual exceptions.
 
 For `callee release`, the peer obtains three bootstrap references. It finishes each question with `releaseResultCaps = false` and calls `next` on the first reference. It then releases the first two references. When they share an export ID it sends one `Release` with count two. Otherwise it releases each ID separately. The second `next` uses the third reference and must observe the increment made by the first call.
+
+For `caller resolve`, begin returns P as a `senderPromise` and D as a `senderHosted` capability. The peer sends a Resolve from P to a second promise Q before acknowledging the first advance. Before acknowledging the terminal advance, it sends another Resolve from Q to D or an exception. Requests routed through pending promises are held until that terminal step. The peer also accepts calls forwarded through earlier references. A final root read marks the end, after the caller has checked all results and the counter on D. The corresponding callee cases exercise the exporter through its public API and check application outcomes.
 
 ## Results
 

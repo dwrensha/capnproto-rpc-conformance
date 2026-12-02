@@ -1,2 +1,3 @@
 /build/
 /adapters/rust/target/
+/adapters/go/conformance.capnp.go

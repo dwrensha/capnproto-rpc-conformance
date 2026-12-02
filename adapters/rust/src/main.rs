@@ -1,7 +1,8 @@
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp::Side, twoparty};
+use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use futures::{AsyncReadExt, FutureExt, TryFutureExt};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -14,16 +15,101 @@ use conformance_capnp::node;
 struct Node {
     value: u32,
     counter: Cell<u32>,
+    sum: Cell<u32>,
+    resolution: RefCell<Option<Resolution>>,
+}
+
+type Sender = oneshot::Sender<capnp::Result<node::Client>>;
+struct Resolution {
+    sender: Sender,
+    destination: node::Client,
+}
+
+fn pending_node() -> (Sender, node::Client) {
+    let (tx, rx) = oneshot::channel();
+    let client = capnp_rpc::new_future_client(async move {
+        rx.await
+            .map_err(|_| capnp::Error::failed("resolver dropped".into()))?
+    });
+    (tx, client)
 }
 
 fn make_node(value: u32) -> node::Client {
     capnp_rpc::new_client(Node {
         value,
         counter: Cell::new(value),
+        sum: Cell::new(0),
+        resolution: RefCell::new(None),
     })
 }
 
 impl node::Server for Node {
+    async fn begin(
+        self: Rc<Self>,
+        _: node::BeginParams,
+        mut results: node::BeginResults,
+    ) -> capnp::Result<()> {
+        if self.resolution.borrow().is_some() {
+            return Err(capnp::Error::failed("resolution already pending".into()));
+        }
+        let (sender, pending) = pending_node();
+        let destination = make_node(40);
+        results.get().set_pending(pending);
+        results.get().set_destination(destination.clone());
+        *self.resolution.borrow_mut() = Some(Resolution {
+            sender,
+            destination,
+        });
+        Ok(())
+    }
+
+    async fn advance(
+        self: Rc<Self>,
+        params: node::AdvanceParams,
+        _: node::AdvanceResults,
+    ) -> capnp::Result<()> {
+        let stage = params.get()?.get_stage()?;
+        let Resolution {
+            sender,
+            destination,
+        } = self
+            .resolution
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| capnp::Error::failed("no pending resolution".into()))?;
+        let result = match stage {
+            node::Stage::Chain => {
+                let (next, pending) = pending_node();
+                *self.resolution.borrow_mut() = Some(Resolution {
+                    sender: next,
+                    destination,
+                });
+                Ok(pending)
+            }
+            node::Stage::Fulfill => Ok(destination),
+            node::Stage::Reject => Err(capnp::Error::failed("fixture rejection".into())),
+        };
+        let _ = sender.send(result);
+        Ok(())
+    }
+
+    async fn write(self: Rc<Self>, params: node::WriteParams) -> capnp::Result<()> {
+        let p = params.get()?;
+        if p.has_gate() {
+            p.get_gate()?.read_request().send().promise.await?;
+        }
+        self.sum.set(self.sum.get().wrapping_add(p.get_amount()));
+        Ok(())
+    }
+
+    async fn total(
+        self: Rc<Self>,
+        _: node::TotalParams,
+        mut results: node::TotalResults,
+    ) -> capnp::Result<()> {
+        results.get().set_value(self.sum.get());
+        Ok(())
+    }
     async fn branch(
         self: Rc<Self>,
         params: node::BranchParams,
@@ -131,6 +217,26 @@ async fn run_batch(slots: &mut Vec<Slot>, actions: &[&str]) -> Result<(), Box<dy
                 .clone())
         };
         match fields.as_slice() {
+            ["begin", source] => {
+                let reply = node(source)?.begin_request().send().promise.await?;
+                let result = reply.get()?;
+                for cap in [result.get_pending()?, result.get_destination()?] {
+                    slots.push(Slot {
+                        node: cap,
+                        answer: None,
+                    });
+                }
+            }
+            ["advance", source, stage] => {
+                let mut req = node(source)?.advance_request();
+                req.get().set_stage(match *stage {
+                    "chain" => node::Stage::Chain,
+                    "fulfill" => node::Stage::Fulfill,
+                    "reject" => node::Stage::Reject,
+                    _ => return Err(format!("invalid stage: {stage}").into()),
+                });
+                req.send().promise.await?;
+            }
             ["local", value] => slots.push(Slot {
                 node: make_node(value.parse()?),
                 answer: None,

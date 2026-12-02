@@ -16,6 +16,43 @@ public:
     if (digit != 255) ctx.getResults().setChild(makeNode(value * 10u + digit));
     return kj::READY_NOW;
   }
+  kj::Promise<void> begin(BeginContext ctx) override {
+    KJ_REQUIRE(!resolver, "resolution already pending");
+    auto pair = kj::newPromiseAndFulfiller<Node::Client>();
+    resolver = kj::mv(pair.fulfiller);
+    destination = makeNode(40);
+    ctx.getResults().setPending(Node::Client(kj::mv(pair.promise)));
+    ctx.getResults().setDestination(destination);
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> advance(AdvanceContext ctx) override {
+    KJ_REQUIRE(resolver, "no pending resolution");
+    auto current = kj::mv(resolver);
+    switch (ctx.getParams().getStage()) {
+      case Node::Stage::CHAIN: {
+        auto pair = kj::newPromiseAndFulfiller<Node::Client>();
+        resolver = kj::mv(pair.fulfiller);
+        current->fulfill(Node::Client(kj::mv(pair.promise)));
+        break;
+      }
+      case Node::Stage::FULFILL: current->fulfill(Node::Client(destination)); break;
+      case Node::Stage::REJECT: current->reject(KJ_EXCEPTION(FAILED, "fixture rejection")); break;
+    }
+    return kj::READY_NOW;
+  }
+  kj::Promise<void> write(WriteContext ctx) override {
+    auto params = ctx.getParams();
+    auto amount = params.getAmount();
+    if (!params.hasGate()) {
+      sum += amount;
+      return kj::READY_NOW;
+    }
+    return params.getGate().readRequest().send().then([this, amount](auto) { sum += amount; });
+  }
+  kj::Promise<void> total(TotalContext ctx) override {
+    ctx.getResults().setValue(sum);
+    return kj::READY_NOW;
+  }
   kj::Promise<void> read(ReadContext ctx) override {
     ctx.getResults().setValue(value);
     return kj::READY_NOW;
@@ -37,6 +74,9 @@ public:
 private:
   uint32_t value;
   uint32_t counter;
+  uint32_t sum = 0;
+  Node::Client destination = nullptr;
+  kj::Own<kj::PromiseFulfiller<Node::Client>> resolver;
 };
 
 uint32_t operand(std::istringstream& fields) {
@@ -60,6 +100,36 @@ struct Slot {
     }
   }
 };
+
+// The first write calls back into this gate before applying its increment.
+class WriteGate final: public Node::Server {
+public:
+  kj::PromiseFulfillerPair<void> entered = kj::newPromiseAndFulfiller<void>();
+  kj::PromiseFulfillerPair<void> open = kj::newPromiseAndFulfiller<void>();
+  kj::Promise<void> read(ReadContext ctx) override {
+    ctx.getResults().setValue(0);
+    entered.fulfiller->fulfill();
+    return kj::mv(open.promise);
+  }
+};
+
+void checkStreaming(Node::Client& child, kj::WaitScope& wait) {
+  auto gate = kj::heap<WriteGate>();
+  auto& control = *gate;
+  Node::Client callback(kj::mv(gate));
+  std::vector<kj::Promise<void>> writes;
+  for (uint32_t amount: {1u, 2u, 4u}) {
+    auto req = child.writeRequest();
+    req.setAmount(amount);
+    if (amount == 1) req.setGate(callback);
+    writes.push_back(req.send());
+  }
+  auto total = child.totalRequest().send();
+  control.entered.promise.wait(wait);
+  control.open.fulfiller->fulfill();
+  KJ_REQUIRE(total.wait(wait).getValue() == 7, "total overtook streaming writes");
+  for (auto& write: writes) write.wait(wait);
+}
 
 template <typename Response>
 kj::Promise<void> checkValue(Response promise, uint32_t expected, uint32_t slot) {
@@ -86,6 +156,7 @@ Scenario loadScenario(const char* path) {
   else if (line == "callee reuse") scenario.peer = PeerMode::REUSE_QUESTIONS;
   else if (line == "caller disconnect") scenario.peer = PeerMode::DISCONNECT;
   else if (line == "callee release") scenario.peer = PeerMode::RELEASE_ALIASES;
+  else if (line == "caller resolve") scenario.peer = PeerMode::RESOLVE;
   else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
   while (std::getline(input, line)) {
@@ -99,6 +170,23 @@ Scenario loadScenario(const char* path) {
     };
     Step step;
     if (op == "sync") step = {Operation::SYNC};
+    else if (op == "begin") {
+      step = {Operation::BEGIN, slot()};
+      slots += 2;
+    } else if (op == "advance") {
+      auto source = slot();
+      std::string stage;
+      fields >> stage;
+      Node::Stage val;
+      if (stage == "chain") val = Node::Stage::CHAIN;
+      else if (stage == "fulfill") val = Node::Stage::FULFILL;
+      else if (stage == "reject") val = Node::Stage::REJECT;
+      else throw std::runtime_error("unknown resolution stage: " + stage);
+      step = {Operation::ADVANCE, source, static_cast<uint32_t>(val)};
+    } else if (op == "stream-batch") {
+      KJ_REQUIRE(scenario.peer == PeerMode::CLIENT, "stream-batch requires a callee case");
+      step = {Operation::STREAM_BATCH, slot()};
+    }
     else if (op == "local") step = {Operation::LOCAL, 0, operand(fields)};
     else if (op == "await") step = {Operation::AWAIT, slot()};
     else if (op == "unknown" || op == "unknown-child") {
@@ -136,6 +224,19 @@ void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScop
   for (auto step: scenario.steps) {
     auto& node = slots.at(step.source).node;
     switch (step.op) {
+      case Operation::BEGIN: {
+        auto response = node.beginRequest().send().wait(wait);
+        slots.push_back({response.getPending(), {}});
+        slots.push_back({response.getDestination(), {}});
+        break;
+      }
+      case Operation::ADVANCE: {
+        auto request = node.advanceRequest();
+        request.setStage(static_cast<Node::Stage>(step.arg));
+        request.send().wait(wait);
+        break;
+      }
+      case Operation::STREAM_BATCH: checkStreaming(node, wait); break;
       case Operation::SYNC: sync(); break;
       case Operation::AWAIT: slots.at(step.source).await(wait); break;
       case Operation::LOCAL: slots.push_back({makeNode(step.arg), {}}); break;

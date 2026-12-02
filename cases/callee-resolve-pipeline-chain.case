@@ -1,0 +1,9 @@
+callee
+begin 0
+branch 1 4
+branch 3 7
+read 4 4047
+advance 0 chain
+advance 0 fulfill
+sync
+read 0 0

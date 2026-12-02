@@ -1,0 +1,11 @@
+caller resolve
+begin 0
+reject 1
+advance 0 chain
+reject 1
+advance 0 reject
+reject 1
+sync
+next 2 40
+sync
+read 0 0

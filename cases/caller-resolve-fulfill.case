@@ -1,0 +1,11 @@
+caller resolve
+begin 0
+next 1 40
+advance 0 chain
+next 1 41
+advance 0 fulfill
+next 1 42
+sync
+next 2 43
+sync
+read 0 0

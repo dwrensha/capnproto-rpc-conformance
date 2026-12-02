@@ -1,6 +1,6 @@
 # RPC coverage ledger
 
-## Executable in version 0.4
+## Executable in version 0.5
 
 | Case | Adapter role | Rule and observable |
 | --- | --- | --- |
@@ -19,25 +19,34 @@
 | callee-failed-pipeline | Callee | Two reads are pipelined on the child result of an unimplemented method. Both must fail, a later read through the same reference must also fail, and independent root calls must advance its counter. |
 | caller-disconnect | Caller | After a successful root read, the wire peer disconnects with three reads outstanding. All three must fail before the deadline. A subsequent read on the existing root reference must also fail. |
 | callee-release-aliases | Callee | Finish three bootstrap questions while retaining their capabilities. Release two references, aggregating the count when they share an export ID. The third must still reach the same root and observe its counter. |
+| caller-resolve-fulfill / callee-resolve-fulfill | Caller / callee | A promise resolves to another promise and then a counter Node. Calls through the original reference yield 40, 41, and 42. A direct call to the destination yields 43. |
+| caller-resolve-reject / callee-resolve-reject | Caller / callee | A second promise breaks. Reads issued before, between, and after the two resolutions all fail. The independent destination and root remain usable. |
+| callee-resolve-pipeline-chain | Callee | Pipeline a branch, a second branch, and a leaf read on an exported promise before resolving it. The leaf read must return 4047. |
+| callee-stream-order | Callee | Hold the first streaming write open with a callback. An ordinary total issued behind three writes must observe all of them and return 7. |
 
-The normative wire definitions for these cases are Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Release, Exception.Type, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
+The normative wire definitions for these cases are Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Release, Exception.Type, Resolve, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
 
 ## Regression provenance
 
 | Upstream evidence | Connection to this suite | Verification status |
 | --- | --- | --- |
-| [Go chained pipeline fix #605](https://github.com/capnproto/go-capnp/pull/605) | Motivates the two-hop and sibling cases. These probe routing through multiple unresolved results. | Related coverage. Checking the upstream regression against affected and fixed Go versions is open. |
+| [Go chained pipeline fix #605](https://github.com/capnproto/go-capnp/pull/605) | The original caller-chain and callee-chain pass on both revisions. The queued branches in callee-resolve-pipeline-chain distinguish them. | Verified failure on `3adab7c24d17` and pass on `5f984c42aa2e` (v3.1.0-alpha.1). |
 | [Rust pipelining on null, v0.7.1](https://github.com/capnproto/capnproto-rust/blob/master/capnp-rpc/CHANGELOG.md) | Motivates callee-null. Its oracle uses call failure and continued connection usability. | Runs against modern C++ and Rust. Historical version comparison is open. |
 | [Rust embargo ordering test](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.1/capnp-rpc/test/test.rs#L848) | Motivates using a sequence counter through an echoed local capability before and after the echo returns. | The gated case catches a deliberately premature switch to the original local reference. |
 | [Rust redirected-call fix](https://github.com/capnproto/capnproto-rust/commit/284df7a0ce27932598d8dc6a8b0e15a6c2c7bcf1) | `caller-loopback-order` exercises C++ forwarding a pipelined call back to the Rust caller. | Verified against C++ 1.1.0 with the published Rust crates. The case timed out on 0.28.1 and passed on 0.28.2. |
+| [Rust exported promise chain, 0.20.1](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md) | The callee promise cases resolve an exported promise to another promise. | Verified on the current adapters. The historical Rust version pair is untested. |
+| [Rust streaming ordering, 0.25.1](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md) | callee-stream-order checks the total while the first write is delayed. | The same adapter source returned 6 on 0.25.0 and the expected 7 on 0.25.1. |
 
 ## Observed interoperability results
 
-| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | `caller-loopback-order` |
-| --- | --- | --- | --- | --- |
-| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | Passed |
-| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Timed out |
-| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | 15/15 | Passed |
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | `caller-loopback-order` |
+| --- | --- | --- | --- | --- | --- |
+| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | Timed out |
+| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | 15/15 | 21/21 | Passed |
+| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | Failed |
+
+Go v3.1.0-alpha.2 reports an unhandled `takeFromOtherQuestion` return from the C++ peer in caller-loopback-order. All six cases added in 0.5 pass.
 
 On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust with `sendResultsTo.yourself`. C++ then redirected the results with `takeFromOtherQuestion`. Rust left the completion future unpolled, so the caller waited until the deadline. The same workload also timed out against an ordinary C++ server with the gate removed and completed against an ordinary Rust server.
 
@@ -48,12 +57,12 @@ Rust 0.28.2 drives the redirected call to completion and sends `resultsSentElsew
 | Protocol area | Candidate observation |
 | --- | --- |
 | Callbacks and cap tables | Retain a callback across separate calls and verify independent lifetimes when one of several aliases is released. |
-| Promises and Resolve | Calls queued across a promise resolving to another promise reach the final object once and in order. A rejection reaches every dependent call. |
+| Promises and Resolve | Release the last import while its resolution is in flight. Check the lifetime of the resolved capability. |
 | Embargo and path shortening | Exercise promise rejection during path shortening and independent traffic on an unrelated capability. |
 | Finish, Release, and lifetime | Exercise Finish crossing an outstanding Return and the implicit release of result capabilities. |
 | Tail calls | Results redirected to another question satisfy the original caller, including calls pipelined on its results. |
 | Shutdown | Disconnect during a callback. Verify a second live connection continues to work. |
-| Streaming | A later non-streaming read observes the effects of preceding streaming writes. |
+| Streaming | Propagate a streaming call failure to a subsequent call on the same capability. |
 | Persistence and multi-vat profiles | Restore a saved capability across connections. Exercise three-party handoff with each vat under test and check delivery across the handoff. Define the transport profile for each case. |
 
 When adding a historical case, record the upstream issue or commit, the externally observable rule, the affected role, and the versions actually tested. Define gates at message or application events so the schedule can be replayed. Keep optional optimizations and profile-specific behavior explicit in the case definition.

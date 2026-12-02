@@ -222,6 +222,118 @@ void runDisconnect(const Scenario& scenario) {
   // Returning from main closes the socket without sending any Return for held reads.
 }
 
+// begin returns a promise and a separate reference to its eventual destination.
+// Resolve messages precede the corresponding advance acknowledgements on the wire.
+void runResolve(const Scenario& scenario) {
+  std::optional<uint32_t> bootstrap;
+  uint32_t beginId;
+  {
+    auto first = receiveCall(bootstrap);
+    auto begin = first->getRoot<Message>().getCall();
+    checkTarget(begin.getTarget(), *bootstrap, true);
+    KJ_REQUIRE(begin.getMethodId() == 5, "expected begin");
+    beginId = begin.getQuestionId();
+  }
+  sendResults(beginId, [](Payload::Builder payload) {
+    capnp::BuilderCapabilityTable caps;
+    auto result = caps.imbue(payload.getContent()).initAs<Node::BeginResults>();
+    result.setPending(makeNode(0));
+    result.setDestination(makeNode(40));
+    auto table = payload.initCapTable(2);
+    table[0].setSenderPromise(1);
+    table[1].setSenderHosted(3);
+  });
+
+  std::vector<Node::Stage> stages;
+  size_t expectedNext = 0;
+  for (auto step: scenario.steps) {
+    if (step.op == Operation::ADVANCE) stages.push_back(static_cast<Node::Stage>(step.arg));
+    if (step.op == Operation::NEXT) ++expectedNext;
+  }
+  KJ_REQUIRE(stages.size() == 2 && stages[0] == Node::Stage::CHAIN &&
+             stages[1] != Node::Stage::CHAIN, "expected two resolution stages");
+  struct PendingCall { uint32_t question; uint16_t method; };
+  std::vector<PendingCall> held;
+  uint32_t counter = 40;
+  bool chained = false;
+  std::optional<Node::Stage> terminal;
+  auto answer = [&](uint32_t question, uint16_t method, bool broken) {
+    if (broken) {
+      sendMessage([question](Message::Builder msg) {
+        auto ret = msg.initReturn();
+        ret.setAnswerId(question);
+        ret.initException().setReason("fixture rejection");
+      });
+    } else if (method == 2) {
+      sendResults(question, [&](Payload::Builder p) {
+        p.getContent().initAs<Node::NextResults>().setValue(counter++);
+      });
+    } else {
+      sendResults(question, [](Payload::Builder p) {
+        p.getContent().initAs<Node::ReadResults>().setValue(40);
+      });
+    }
+  };
+
+  for (;;) {
+    auto incoming = receiveCall(bootstrap);
+    auto call = incoming->getRoot<Message>().getCall();
+    auto method = call.getMethodId();
+    auto question = call.getQuestionId();
+    if (method == 6) {
+      checkTarget(call.getTarget(), *bootstrap, true);
+      auto stage = call.getParams().getContent().getAs<Node::AdvanceParams>().getStage();
+      KJ_REQUIRE(!terminal && stage == stages[chained ? 1 : 0], "wrong resolution order");
+      sendMessage([stage](Message::Builder msg) {
+        auto resolve = msg.initResolve();
+        resolve.setPromiseId(stage == Node::Stage::CHAIN ? 1 : 2);
+        switch (stage) {
+          case Node::Stage::CHAIN: resolve.initCap().setSenderPromise(2); break;
+          case Node::Stage::FULFILL: resolve.initCap().setSenderHosted(3); break;
+          case Node::Stage::REJECT: resolve.initException().setReason("fixture rejection"); break;
+        }
+      });
+      if (stage == Node::Stage::CHAIN) {
+        chained = true;
+      } else {
+        terminal = stage;
+        for (auto item: held) answer(item.question, item.method, stage == Node::Stage::REJECT);
+        held.clear();
+      }
+      sendResults(question, [](Payload::Builder p) { p.getContent().initAs<Node::AdvanceResults>(); });
+      continue;
+    }
+    auto target = call.getTarget();
+    uint32_t id;
+    if (target.isImportedCap()) {
+      id = target.getImportedCap();
+    } else {
+      auto promise = target.getPromisedAnswer();
+      // A runtime can retain the promised-answer route after begin returns.
+      std::optional<uint16_t> field;
+      for (auto op: promise.getTransform()) {
+        if (op.isNoop()) continue;
+        KJ_REQUIRE(!field && op.isGetPointerField(), "unexpected transform");
+        field = op.getGetPointerField();
+      }
+      if (!field && promise.getQuestionId() == *bootstrap) id = 0;
+      else {
+        KJ_REQUIRE(promise.getQuestionId() == beginId && field && *field < 2, "wrong target");
+        id = *field == 0 ? 1 : 3;
+      }
+    }
+    if (id == 0 && method == 1) {
+      KJ_REQUIRE(terminal.has_value() && counter == 40 + expectedNext, "early root marker", counter);
+      sendResults(question, [](Payload::Builder p) { p.getContent().initAs<Node::ReadResults>(); });
+      return;
+    }
+    KJ_REQUIRE(method == 1 || method == 2, "expected read or next");
+    KJ_REQUIRE(id == 1 || (chained && id == 2) || id == 3, "unknown export", id);
+    if (id != 3 && !terminal) held.push_back({question, method});
+    else answer(question, method, id != 3 && terminal == Node::Stage::REJECT);
+  }
+}
+
 template <typename Check>
 void receiveReturn(Check check) {
   for (;;) {
@@ -394,6 +506,10 @@ int main(int argc, char** argv) {
         runClient(scenario, *stream, io.waitScope);
         break;
       }
+      case PeerMode::RESOLVE:
+        runResolve(scenario);
+        waitForDisconnect();
+        break;
       case PeerMode::GATED_CHAIN:
         runGatedChain(scenario);
         waitForDisconnect();
