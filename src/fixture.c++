@@ -85,7 +85,7 @@ uint32_t operand(std::istringstream& fields) {
   uint32_t value;
   auto end = token.data() + token.size();
   auto parsed = std::from_chars(token.data(), end, value);
-  KJ_REQUIRE(parsed.ec == std::errc() && parsed.ptr == end, "expected UInt32 operand", token);
+  KJ_REQUIRE(parsed.ec == std::errc() && parsed.ptr == end, "expected UInt32 operand", token.c_str());
   return value;
 }
 
@@ -159,6 +159,8 @@ Scenario loadScenario(const char* path) {
   else if (line == "caller resolve") scenario.peer = PeerMode::RESOLVE;
   else if (line == "callee finish-parent") scenario.peer = PeerMode::FINISH_PARENT;
   else if (line == "caller finish-crossing") scenario.peer = PeerMode::FINISH_CROSSING;
+  else if (line == "caller tribble-resolve") scenario.peer = PeerMode::TRIBBLE_RESOLVE;
+  else if (line == "caller tribble") scenario.peer = PeerMode::TRIBBLE;
   else if (line == "caller redirect") scenario.peer = PeerMode::REDIRECT;
   else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
@@ -168,7 +170,7 @@ Scenario loadScenario(const char* path) {
     fields >> op;
     auto slot = [&]() {
       auto index = operand(fields);
-      KJ_REQUIRE(index < slots, "unknown slot", index, line);
+      KJ_REQUIRE(index < slots, "unknown slot", index, line.c_str());
       return index;
     };
     Step step;
@@ -193,24 +195,25 @@ Scenario loadScenario(const char* path) {
     else if (op == "local") step = {Operation::LOCAL, 0, operand(fields)};
     else if (op == "await") step = {Operation::AWAIT, slot()};
     else if (op == "unknown" || op == "unknown-child") {
-      KJ_REQUIRE(scenario.peer == PeerMode::CLIENT, "expected a plain callee case", op);
+      KJ_REQUIRE(scenario.peer == PeerMode::CLIENT, "expected a plain callee case", op.c_str());
       step = {op == "unknown" ? Operation::UNKNOWN : Operation::UNKNOWN_CHILD, slot()};
     }
     else if (op == "reject") step = {Operation::REJECT, slot()};
     else if (op == "read") step = {Operation::READ, slot(), operand(fields)};
     else if (op == "next") step = {Operation::NEXT, slot(), operand(fields)};
+    else if (op == "reflect-echo") step = {Operation::REFLECT_ECHO, slot()};
     else if (op == "echo-next") step = {Operation::ECHO_NEXT, slot(), slot(), operand(fields)};
     else if (op == "discard-echo") step = {Operation::DISCARD_ECHO, slot(), slot()};
     else if (op == "echo") step = {Operation::ECHO, slot(), slot()};
     else if (op == "invoke") step = {Operation::INVOKE, slot(), slot(), operand(fields)};
     else if (op == "branch") {
       step = {Operation::BRANCH, slot(), operand(fields)};
-      KJ_REQUIRE(step.arg <= 255, "expected UInt8 digit", line);
+      KJ_REQUIRE(step.arg <= 255, "expected UInt8 digit", line.c_str());
     } else {
       throw std::runtime_error("unknown case instruction: " + line);
     }
-    KJ_REQUIRE(!(fields >> extra), "unexpected operand", line);
-    if (op == "branch" || op == "echo" || op == "local" || op == "unknown-child") ++slots;
+    KJ_REQUIRE(!(fields >> extra), "unexpected operand", line.c_str());
+    if (op == "branch" || op == "echo" || op == "local" || op == "reflect-echo" || op == "unknown-child") ++slots;
     scenario.steps.push_back(step);
   }
   return scenario;
@@ -250,6 +253,16 @@ void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScop
         req.setDigit(step.arg);
         auto promise = req.send();
         slots.push_back({promise.getChild(), promise.ignoreResult()});
+        break;
+      }
+      case Operation::REFLECT_ECHO: {
+        auto pending = kj::newPromiseAndFulfiller<Node::Client>();
+        auto request = node.echoRequest();
+        request.setNode(Node::Client(kj::mv(pending.promise)));
+        auto echo = request.send();
+        KJ_REQUIRE(slots[0].node.readRequest().send().wait(wait).getValue() == 0);
+        pending.fulfiller->fulfill(Node::Client(node));
+        slots.push_back({echo.getNode(), echo.ignoreResult()});
         break;
       }
       case Operation::ECHO_NEXT: {

@@ -1,6 +1,5 @@
 #include "fixture.h"
-#include <capnp/rpc.capnp.h>
-#include <capnp/serialize.h>
+#include "wire.h"
 #include <kj/debug.h>
 #include <algorithm>
 #include <cerrno>
@@ -10,27 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-namespace {
-using capnp::rpc::Message;
-using capnp::rpc::MessageTarget;
-using capnp::rpc::Payload;
-
-template <typename Fill>
-void sendMessage(Fill fill) {
-  capnp::MallocMessageBuilder message;
-  fill(message.initRoot<Message>());
-  capnp::writeMessageToFd(STDOUT_FILENO, message);
-}
-
-template <typename Fill>
-void sendResults(uint32_t question, Fill fill) {
-  sendMessage([&](Message::Builder message) {
-    auto reply = message.initReturn();
-    reply.setAnswerId(question);
-    fill(reply.initResults());
-  });
-}
-
+namespace wire {
 void returnNode(uint32_t question, uint32_t exportId, bool bootstrap) {
   sendResults(question, [&](Payload::Builder payload) {
     // A real interface pointer in content indexes the first descriptor in this payload.
@@ -81,6 +60,32 @@ kj::Own<capnp::StreamFdMessageReader> receiveCall(std::optional<uint32_t>& boots
     return incoming;
   }
 }
+
+uint32_t receiveBegin(std::optional<uint32_t>& bootstrap) {
+  uint32_t beginId;
+  {
+    auto first = receiveCall(bootstrap);
+    auto begin = first->getRoot<Message>().getCall();
+    checkTarget(begin.getTarget(), *bootstrap, true);
+    KJ_REQUIRE(begin.getMethodId() == 5, "expected begin");
+    beginId = begin.getQuestionId();
+  }
+  sendResults(beginId, [](Payload::Builder payload) {
+    capnp::BuilderCapabilityTable caps;
+    auto result = caps.imbue(payload.getContent()).initAs<Node::BeginResults>();
+    result.setPending(makeNode(0));
+    result.setDestination(makeNode(40));
+    auto table = payload.initCapTable(2);
+    table[0].setSenderPromise(1);
+    table[1].setSenderHosted(3);
+  });
+  return beginId;
+}
+
+}  // namespace wire
+
+namespace {
+using namespace wire;
 
 void runGatedChain(const Scenario& scenario) {
   KJ_REQUIRE(!scenario.steps.empty());
@@ -226,23 +231,7 @@ void runDisconnect(const Scenario& scenario) {
 // Resolve messages precede the corresponding advance acknowledgements on the wire.
 void runResolve(const Scenario& scenario) {
   std::optional<uint32_t> bootstrap;
-  uint32_t beginId;
-  {
-    auto first = receiveCall(bootstrap);
-    auto begin = first->getRoot<Message>().getCall();
-    checkTarget(begin.getTarget(), *bootstrap, true);
-    KJ_REQUIRE(begin.getMethodId() == 5, "expected begin");
-    beginId = begin.getQuestionId();
-  }
-  sendResults(beginId, [](Payload::Builder payload) {
-    capnp::BuilderCapabilityTable caps;
-    auto result = caps.imbue(payload.getContent()).initAs<Node::BeginResults>();
-    result.setPending(makeNode(0));
-    result.setDestination(makeNode(40));
-    auto table = payload.initCapTable(2);
-    table[0].setSenderPromise(1);
-    table[1].setSenderHosted(3);
-  });
+  auto beginId = receiveBegin(bootstrap);
 
   std::vector<Node::Stage> stages;
   size_t expectedNext = 0;
@@ -697,6 +686,10 @@ int main(int argc, char** argv) {
         break;
       case PeerMode::FINISH_CROSSING:
         runFinishCrossing();
+        break;
+      case PeerMode::TRIBBLE:
+      case PeerMode::TRIBBLE_RESOLVE:
+        runTribbleServer(scenario.peer);
         break;
       case PeerMode::REDIRECT: {
         auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);

@@ -94,3 +94,20 @@ with tempfile.TemporaryDirectory() as directory:
     case = json.loads(result.stdout)["cases"][0]
     assert result.returncode == 1 and case["status"] == "fail", case
     assert "unexpected result" in case["adapter_log"] and "redirects to question" in case["peer_log"], case
+
+    # Take the direct route while the early next is still in transit.
+    for case_id, workload, first in [
+        ("caller-tribble-receiver-hosted",
+         "caller tribble\nreflect-echo 0\nnext 1 0\nawait 1\n"
+         "next 0 1\nread 0 0\nsync\nnext 0 2\n", 0),
+        ("caller-tribble-resolve",
+         "caller tribble-resolve\nbegin 0\nreflect-echo 2\nnext 1 40\nadvance 0 fulfill\n"
+         "next 2 41\nread 0 0\nsync\nnext 2 42\n", 40),
+    ]:
+        script.write_text(workload)
+        result = subprocess.run(
+            [runner, "--adapter", str(adapter), "--case", case_id, "--json", "--timeout", "3"],
+            stdout=subprocess.PIPE, timeout=5)
+        case = json.loads(result.stdout)["cases"][0]
+        assert result.returncode == 1 and case["status"] == "fail", case
+        assert f"Early next received {first + 1} (expected {first})" in case["peer_log"], case

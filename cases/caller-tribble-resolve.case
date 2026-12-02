@@ -1,0 +1,9 @@
+caller tribble-resolve
+begin 0
+reflect-echo 2
+next 1 40
+advance 0 fulfill
+next 1 41
+read 0 0
+sync
+next 2 42

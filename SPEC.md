@@ -1,4 +1,4 @@
-# Adapter contract, version 0.6
+# Adapter contract, version 0.7
 
 ## Process and transport
 
@@ -35,6 +35,7 @@ The first word of the header names the adapter role, either `caller` or `callee`
 | `unknown-child SLOT` | Like `unknown`, with a caller that expects a Node in pointer field 0 of the result. Append the promised Node immediately so later calls can target it while the parent is pending. Used only with the plain `callee` header. |
 | `local VALUE` | Append a fresh caller-hosted Node with this initial value. |
 | `echo SLOT ARG` | Call echo on SLOT with the capability in ARG. Append the promised Node to the slot table immediately. |
+| `reflect-echo SLOT` | Create a fresh unresolved local Node promise and send it to SLOT in an echo call. Issue and await a root read, checking for zero. Fulfill the local promise with SLOT and append the original echo pipeline to the slot table. Leave echo outstanding. |
 | `discard-echo SLOT ARG` | Send echo on SLOT with ARG. While holding its pending answer, issue and await a root read and check that it returns zero. Discard the echo answer and pipeline, requesting cancellation if the API supports it. Continue without waiting for the echo result. |
 | `echo-next SLOT ARG EXPECTED` | Send echo on SLOT with ARG. Immediately issue next through its promised Node. Obtain the Node from the actual echo response and check the pipelined next against EXPECTED. Then issue next on the returned Node and check EXPECTED + 1 modulo 2^32. |
 | `next SLOT EXPECTED` | Call next on SLOT and check its returned counter. |
@@ -45,7 +46,7 @@ The first word of the header names the adapter role, either `caller` or `callee`
 | `stream-batch SLOT` | Callee cases only. On a fresh Node in SLOT send streaming writes of 1, 2, and 4, with a caller-hosted read gate on the first write. Issue total before opening the gate. After the callback arrives, open the gate, check that total returns 7, and check write completion. |
 | `sync` | Check all outstanding call outcomes, including branch and echo completion. Keep the slots for subsequent instructions. |
 
-Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue each call immediately. The explicit barriers are `await`, `begin`, `advance`, `discard-echo`, `echo-next`, and the callee-only `stream-batch` workload. End of file implies a final sync.
+Issue calls in script order through the implementation’s public RPC API. A batch ends at `sync` or end of file. Within a batch, issue each call immediately. The explicit barriers are `await`, `begin`, `advance`, `reflect-echo`, `discard-echo`, `echo-next`, and the callee-only `stream-batch` workload. End of file implies a final sync.
 
 ## Wire observations
 
@@ -70,6 +71,10 @@ For `callee finish-parent`, the peer targets the pending Node from begin with a 
 For `caller finish-crossing`, the peer prepares the echo Return with a fresh export ID for the same root. Acknowledging the first root read lets the caller discard the question. A second root read allows asynchronous cancellation to run while the Return is held. The peer delivers the Return when it receives the echo Finish, or when the retained root receives its next call if the runtime defers Finish. The caller must observe the original root counter advance. The final read completes when the peer has received Finish and accounted for the discarded export exactly once via `releaseResultCaps` or a separate Release. The peer checks for duplicate releases through teardown.
 
 For `caller redirect`, an invoke registers a caller-hosted callback and advances its counter from 40 to 41. The peer holds a subsequent echo(root) until it sees a next pipelined on the echo result. It then releases both calls and tail-calls the callback’s echo(root). The gate verifies that the outbound call has `sendResultsTo.yourself`, the original echo Return claims that question with `takeFromOtherQuestion`, and the adapter returns `resultsSentElsewhere` for it. The pipelined next, the next through the actual returned Node, and a direct root next must yield 0, 1, and 2 respectively. This schedule allows the acknowledgement to arrive on either side of the claim.
+
+For `caller tribble`, the setup read confirms that the peer holds the caller’s unresolved echo argument. The caller fulfills it with the peer’s root and issues an early next through the echo pipeline. The peer waits for that call and, for a `senderPromise`, its Resolve to the root. A `senderHosted` forwarding proxy can proceed without Resolve. The peer answers echo with `receiverHosted` naming the caller’s original export, and forwards the early next through that export. It holds the forwarded call and subsequent outbound traffic in order. After awaiting echo, the caller issues a second next on the same pipeline and a root read. Receipt of this independent read opens the gate, even if the caller has queued the second next locally. The peer forwards further calls to the old pipeline along the original route and answers loopback Disembargo requests on that route. The two pipeline calls must receive 0 and 1 in issue order, and a direct root next after sync must receive 2.
+
+For `caller tribble-resolve`, begin returns a peer-hosted promise Q and a destination D with counter 40. The caller obtains Q from the completed response. It uses reflect-echo on D to export its own promise P and fulfill P with D. It sends next on Q, then advances the root. Once the peer has the early next, the advance, and the caller’s resolution (if P was exported as a promise), it returns the echo and sends an explicit Resolve for Q naming the original caller export P as `receiverHosted`. Resolve precedes the advance acknowledgement on the same stream. The caller then sends another next on the same Q and a root read. As in the echo case, the root read releases the early forwarded call and all following traffic in order. Both continuing to forward through Q and shortening the route after preserving order are valid. The early and late calls must receive 40 and 41 respectively. After sync, a direct next on D must receive 42.
 
 ## Results
 

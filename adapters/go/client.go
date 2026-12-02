@@ -74,7 +74,7 @@ func runClient(ctx context.Context, conn *rpc.Conn, root Node, script string) (e
 		}
 		return nil
 	}
-	arity := map[string]int{"sync": 0, "local": 1, "await": 1, "reject": 1, "begin": 1, "branch": 2, "read": 2, "next": 2, "echo": 2, "echo-next": 3, "discard-echo": 2, "advance": 2, "invoke": 3}
+	arity := map[string]int{"sync": 0, "local": 1, "await": 1, "reject": 1, "begin": 1, "branch": 2, "read": 2, "next": 2, "echo": 2, "echo-next": 3, "reflect-echo": 1, "discard-echo": 2, "advance": 2, "invoke": 3}
 	for _, line := range lines[1:] {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -151,6 +151,20 @@ func runClient(ctx context.Context, conn *rpc.Conn, root Node, script string) (e
 			f, free := src.node.Next(ctx, nil)
 			releases = append(releases, free)
 			checks = append(checks, checkValue(f.Struct, args[1], false, line))
+		case "reflect-echo":
+			pending, resolver := capnp.NewLocalPromise[Node]()
+			defer pending.Release()
+			echo, free := src.node.Echo(ctx, func(p Node_echo_Params) error { return p.SetNode(pending.AddRef()) })
+			releases = append(releases, free)
+			marker, done := root.Read(ctx, nil)
+			err := checkValue(marker.Struct, 0, false, line)()
+			done()
+			if err != nil {
+				resolver.Reject(err)
+				return err
+			}
+			resolver.Fulfill(src.node.AddRef())
+			slots = append(slots, slot{echo.Node().AddRef(), echo.Future})
 		case "echo-next":
 			arg := slots[args[1]].node
 			echo, free := src.node.Echo(ctx, func(p Node_echo_Params) error { return p.SetNode(arg.AddRef()) })

@@ -98,7 +98,7 @@ def main():
             roles[role] = {"passed": sum(r["status"] == "pass" for r in selected),
                            "selected": len(selected)}
     if args.json:
-        print(json.dumps({"suite": "0.6", "passed": passed, "total": len(results),
+        print(json.dumps({"suite": "0.7", "passed": passed, "total": len(results),
                           "available": len(cases), "roles": roles, "cases": results}, indent=2))
     else:
         for result in results:

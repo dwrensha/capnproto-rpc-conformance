@@ -1,6 +1,6 @@
 # RPC coverage ledger
 
-## Executable in version 0.6
+## Executable in version 0.7
 
 | Case | Adapter role | Rule and observable |
 | --- | --- | --- |
@@ -26,6 +26,8 @@
 | callee-finish-parent | Callee | Finish an unresolved branch while its pipelined read is outstanding. Fulfilling the parent promise must deliver the read to child 404. |
 | caller-finish-crossing | Caller | Hold a capability-bearing Return across application discard. The independent root still advances, and Finish or Release retires the discarded export exactly once. |
 | caller-redirected-result | Caller | Explicitly tail-call a callback after observing a pipelined next. Check the matching redirected return and acknowledgement. Calls through the pipeline, actual result, and original root advance the same counter. |
+| caller-tribble-receiver-hosted | Caller | Reflect the caller’s locally fulfilled promise back as `receiverHosted`. Two calls on the same echo pipeline straddle its Return and must receive 0 and 1 in order. A direct root call then receives 2. |
+| caller-tribble-resolve | Caller | Send two calls on the same imported promise across an explicit Resolve to a reflected caller export. They must receive 40 and 41 in issue order, followed by 42 on the destination. |
 
 The normative wire definitions for these cases include Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Release, Exception.Type, Resolve, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
 
@@ -40,17 +42,23 @@ The normative wire definitions for these cases include Bootstrap, Call.target, P
 | [Rust exported promise chain, 0.20.1](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md) | The callee promise cases resolve an exported promise to another promise. | Verified on the current adapters. The historical Rust version pair is untested. |
 | [Rust streaming ordering, 0.25.1](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md) | callee-stream-order checks the total while the first write is delayed. | The same adapter source returned 6 on 0.25.0 and the expected 7 on 0.25.1. |
 | [Rust release-on-cancel test sketch](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/test/test.rs#L567) | caller-finish-crossing places the discard between two wire events and tracks the discarded result reference. | C++, Rust, and Go sent Finish before delivery of the held Return in observed runs. A separate caller that deferred retirement until delivery also passed. |
+| [C++ reflected-hosted Tribble case](https://github.com/capnproto/capnproto/blob/9a886f9fe8c7d0d3055911003ee73d87169035ef/c%2B%2B/src/capnp/rpc-test.c%2B%2B#L1494) | caller-tribble-receiver-hosted uses the upstream two-party schedule and observes delivery order on the destination counter. | C++ passes at both `0368024276bb` and `9a886f9fe8c7`. Go v3.1.0-alpha.2 and a caller that deliberately switches early both reverse the first two calls. |
+| [Rust Tribble ordering issue #575](https://github.com/capnproto/capnproto-rust/issues/575) | caller-tribble-resolve exercises a reflected export during explicit resolution of an imported promise. | C++ 1.1.0 preserves order. Rust 0.28.2 and Go v3.1.0-alpha.2 deliver the later call first. |
 
 ## Observed interoperability results
 
-| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | Suite 0.6 | `caller-loopback-order` |
-| --- | --- | --- | --- | --- | --- | --- |
-| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | Passed |
-| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Timed out |
-| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | Passed |
-| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | Failed |
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | Suite 0.6 | Suite 0.7 | `caller-loopback-order` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 26/26 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Untested | Timed out |
+| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 25/26 | Passed |
+| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | 22/26 | Failed |
 
 Go v3.1.0-alpha.2 reports an unhandled `takeFromOtherQuestion` return from the C++ peer in both caller-loopback-order and caller-redirected-result. The standalone case times out on Rust 0.28.1 and passes on 0.28.2.
+
+In caller-tribble-receiver-hosted, Go v3.1.0-alpha.2 sends a later next directly to the root before the peer releases the early callback. The earlier call receives 1. The peer uses ordinary callback calls and returns for this observation.
+
+Rust 0.28.2 keeps both calls on the original echo pipeline in caller-tribble-receiver-hosted. In caller-tribble-resolve, its later call reaches the destination directly while the early call is held. It receives 40, leaving 41 for the early call. Go shows the same reversal.
 
 On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust with `sendResultsTo.yourself`. C++ then redirected the results with `takeFromOtherQuestion`. Rust left the completion future unpolled, so the caller waited until the deadline. The same workload also timed out against an ordinary C++ server with the gate removed and completed against an ordinary Rust server.
 

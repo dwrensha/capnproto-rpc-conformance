@@ -1,0 +1,8 @@
+caller tribble
+reflect-echo 0
+next 1 0
+await 1
+next 1 1
+read 0 0
+sync
+next 0 2

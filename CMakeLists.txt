@@ -10,7 +10,7 @@ target_include_directories(fixture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAK
 target_link_libraries(fixture PUBLIC CapnProto::capnp-rpc)
 add_executable(cpp-adapter src/adapter.c++)
 target_link_libraries(cpp-adapter PRIVATE fixture)
-add_executable(conformance-peer src/peer.c++ src/loopback.c++)
+add_executable(conformance-peer src/peer.c++ src/loopback.c++ src/tribble.c++)
 target_link_libraries(conformance-peer PRIVATE fixture)
 configure_file(rpc-conformance rpc-conformance COPYONLY)
 # Track edits to existing case files across incremental builds.
