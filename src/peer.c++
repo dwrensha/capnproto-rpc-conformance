@@ -180,6 +180,48 @@ void runReverseReturns(const Scenario& scenario) {
   reply();
 }
 
+// A successful first read establishes the connection. Close it only once
+// every read in the second batch has reached us and is still unanswered.
+void runDisconnect(const Scenario& scenario) {
+  std::optional<uint32_t> bootstrap;
+  std::vector<uint32_t> held;
+  unsigned batch = 0;
+  unsigned successfulReads = 0;
+  unsigned probes = 0;
+  for (auto step: scenario.steps) {
+    if (step.op == Operation::SYNC) {
+      ++batch;
+      continue;
+    }
+    KJ_REQUIRE(step.source == 0 && batch <= 2);
+    if (batch == 2) {
+      KJ_REQUIRE(step.op == Operation::REJECT, "expected a read on the disconnected import");
+      ++probes;
+      continue;
+    }
+    auto incoming = receiveCall(bootstrap);
+    auto call = incoming->getRoot<Message>().getCall();
+    checkTarget(call.getTarget(), *bootstrap, true);
+    KJ_REQUIRE(call.getMethodId() == 1, "expected a read");
+    if (batch == 0) {
+      KJ_REQUIRE(step.op == Operation::READ && step.arg == 0);
+      ++successfulReads;
+      sendResults(call.getQuestionId(), [](Payload::Builder payload) {
+        payload.getContent().initAs<Node::ReadResults>().setValue(0);
+      });
+    } else {
+      KJ_REQUIRE(step.op == Operation::REJECT);
+      auto id = call.getQuestionId();
+      KJ_REQUIRE(std::find(held.begin(), held.end(), id) == held.end(), "duplicate question", id);
+      held.push_back(id);
+      std::cerr << "Holding read question " << id << " until disconnect\n";
+    }
+  }
+  KJ_REQUIRE(successfulReads == 1 && held.size() >= 2 && probes > 0,
+             "expected a successful read, outstanding reads, and a post-disconnect read");
+  // Returning from main closes the socket without sending any Return for held reads.
+}
+
 template <typename Check>
 void receiveReturn(Check check) {
   for (;;) {
@@ -194,11 +236,11 @@ void receiveReturn(Check check) {
   }
 }
 
-void finish(uint32_t id) {
-  sendMessage([id](Message::Builder message) {
+void finish(uint32_t id, bool releaseResultCaps = true) {
+  sendMessage([=](Message::Builder message) {
     auto fin = message.initFinish();
     fin.setQuestionId(id);
-    fin.setReleaseResultCaps(true);
+    fin.setReleaseResultCaps(releaseResultCaps);
   });
 }
 
@@ -261,6 +303,65 @@ void runQuestionReuse(const Scenario& scenario) {
     finish(1);
   }
   finish(0);
+}
+
+void release(uint32_t id, uint32_t count) {
+  sendMessage([=](Message::Builder msg) {
+    auto release = msg.initRelease();
+    release.setId(id);
+    release.setReferenceCount(count);
+  });
+}
+
+void runReleaseAliases(const Scenario& scenario) {
+  // Finish each question but retain its result. Even when the exporter
+  // chooses the same ID for every bootstrap, each descriptor grants a ref.
+  uint32_t exports[3];
+  for (uint32_t q = 0; q < 3; ++q) {
+    sendMessage([q](Message::Builder msg) { msg.initBootstrap().setQuestionId(q); });
+    receiveReturn([&](capnp::rpc::Return::Reader ret) {
+      KJ_REQUIRE(ret.getAnswerId() == q && ret.isResults(), "bootstrap failed", q);
+      auto payload = ret.getResults();
+      // Bootstrap content is a capability pointer to descriptor zero (rpc.capnp, Return).
+      KJ_REQUIRE(payload.getContent().isCapability() && payload.getCapTable().size() > 0);
+      auto cap = payload.getCapTable()[0];
+      KJ_REQUIRE(cap.isSenderHosted() || cap.isSenderPromise(), "expected a bootstrap export");
+      exports[q] = cap.isSenderHosted() ? cap.getSenderHosted() : cap.getSenderPromise();
+    });
+    finish(q, false);
+  }
+
+  KJ_REQUIRE(scenario.steps.size() == 2, "expected a counter call before and after Release");
+  for (size_t i = 0; i < 2; ++i) {
+    auto step = scenario.steps[i];
+    KJ_REQUIRE(step.op == Operation::NEXT && step.source == 0);
+    if (i == 1) {
+      if (exports[0] == exports[1]) {
+        release(exports[0], 2);
+      } else {
+        release(exports[0], 1);
+        release(exports[1], 1);
+      }
+    }
+    sendMessage([&](Message::Builder msg) {
+      auto call = msg.initCall();
+      call.setQuestionId(3);
+      call.initTarget().setImportedCap(exports[i == 0 ? 0 : 2]);
+      call.setInterfaceId(capnp::typeId<Node>());
+      call.setMethodId(2);
+      call.initParams().getContent().initAs<Node::NextParams>();
+    });
+    receiveReturn([&](capnp::rpc::Return::Reader ret) {
+      KJ_REQUIRE(ret.getAnswerId() == 3 && ret.isResults(), "counter call failed", i);
+      auto value = ret.getResults().getContent().getAs<Node::NextResults>().getValue();
+      KJ_REQUIRE(value == step.arg, "wrong counter through bootstrap alias", value, step.arg);
+    });
+    finish(3);
+  }
+  release(exports[2], 1);
+}
+
+void shutdownWrites() {
   if (shutdown(STDOUT_FILENO, SHUT_WR) < 0) {
     throw std::system_error(errno, std::generic_category(), "shutdown");
   }
@@ -301,8 +402,17 @@ int main(int argc, char** argv) {
         runReverseReturns(scenario);
         waitForDisconnect();
         break;
+      case PeerMode::DISCONNECT:
+        runDisconnect(scenario);
+        break;
+      case PeerMode::RELEASE_ALIASES:
+        runReleaseAliases(scenario);
+        shutdownWrites();
+        waitForDisconnect();
+        break;
       case PeerMode::REUSE_QUESTIONS:
         runQuestionReuse(scenario);
+        shutdownWrites();
         waitForDisconnect();
         break;
     }

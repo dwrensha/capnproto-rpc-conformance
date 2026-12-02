@@ -84,6 +84,8 @@ Scenario loadScenario(const char* path) {
   else if (line == "caller loopback") scenario.peer = PeerMode::LOOPBACK;
   else if (line == "caller reverse") scenario.peer = PeerMode::REVERSE_RETURNS;
   else if (line == "callee reuse") scenario.peer = PeerMode::REUSE_QUESTIONS;
+  else if (line == "caller disconnect") scenario.peer = PeerMode::DISCONNECT;
+  else if (line == "callee release") scenario.peer = PeerMode::RELEASE_ALIASES;
   else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
   while (std::getline(input, line)) {
@@ -99,9 +101,9 @@ Scenario loadScenario(const char* path) {
     if (op == "sync") step = {Operation::SYNC};
     else if (op == "local") step = {Operation::LOCAL, 0, operand(fields)};
     else if (op == "await") step = {Operation::AWAIT, slot()};
-    else if (op == "unknown") {
-      KJ_REQUIRE(scenario.peer == PeerMode::CLIENT, "unknown is a callee-only instruction");
-      step = {Operation::UNKNOWN, slot()};
+    else if (op == "unknown" || op == "unknown-child") {
+      KJ_REQUIRE(scenario.peer == PeerMode::CLIENT, "expected a plain callee case", op);
+      step = {op == "unknown" ? Operation::UNKNOWN : Operation::UNKNOWN_CHILD, slot()};
     }
     else if (op == "reject") step = {Operation::REJECT, slot()};
     else if (op == "read") step = {Operation::READ, slot(), operand(fields)};
@@ -115,7 +117,7 @@ Scenario loadScenario(const char* path) {
       throw std::runtime_error("unknown case instruction: " + line);
     }
     KJ_REQUIRE(!(fields >> extra), "unexpected operand", line);
-    if (op == "branch" || op == "echo" || op == "local") ++slots;
+    if (op == "branch" || op == "echo" || op == "local" || op == "unknown-child") ++slots;
     scenario.steps.push_back(step);
   }
   return scenario;
@@ -152,14 +154,20 @@ void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScop
         break;
       }
       case Operation::UNKNOWN:
+      case Operation::UNKNOWN_CHILD: {
         // Simulate a newer client calling an ordinal absent from this fixture.
-        checks.push_back(node.typelessRequest(capnp::typeId<Node>(), 0xffff, nullptr, {}).send().then(
+        auto promise = node.typelessRequest(capnp::typeId<Node>(), 0xffff, nullptr, {}).send();
+        if (step.op == Operation::UNKNOWN_CHILD) {
+          slots.push_back({Node::Client(promise.getPointerField(0).asCap()), {}});
+        }
+        checks.push_back(promise.then(
             [](auto) { KJ_FAIL_REQUIRE("unknown method unexpectedly succeeded"); },
             [](kj::Exception&& error) {
               KJ_REQUIRE(error.getType() == kj::Exception::Type::UNIMPLEMENTED,
                          "expected an unimplemented-method exception", error);
             }));
         break;
+      }
       case Operation::READ:
         checks.push_back(checkValue(node.readRequest().send(), step.arg, step.source));
         break;

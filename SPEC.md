@@ -1,10 +1,10 @@
-# Adapter contract, version 0.3
+# Adapter contract, version 0.4
 
 ## Process and transport
 
 The runner starts a new adapter process per case. File descriptors 0 and 1 refer to the same connected, full-duplex Unix stream socket. Read from stdin and write to stdout using ordinary unpacked Cap’n Proto stream framing and the two-party RPC protocol. An adapter may wrap fd 0 as a duplex socket. Stderr is available for diagnostics.
 
-* `ADAPTER server` takes the two-party server side and exports a fresh root Node as bootstrap. Serve until peer disconnect, then exit successfully.
+* `ADAPTER server` takes the two-party server side and exports a fresh root Node as bootstrap. Repeated bootstrap requests on that connection return references to the same root. Serve until peer disconnect, then exit successfully.
 * `ADAPTER client CASE_PATH` takes the two-party client side, bootstraps a Node, interprets the named UTF-8 case file, checks every result, and exits. Exit zero on success and nonzero on an unexpected value, exception, or transport failure.
 
 The harness records success only after both processes exit successfully. A timeout reports the last available diagnostics. Each test gets its own process pair so that one failed connection cannot affect subsequent cases.
@@ -29,6 +29,7 @@ The first word of the header names the adapter role, either `caller` or `callee`
 | `read SLOT EXPECTED` | Issue a read on SLOT and expect the given UInt32 value. |
 | `reject SLOT` | Issue a read on SLOT and expect a call failure. Exception text is implementation-specific. |
 | `unknown SLOT` | The peer calls Node method ordinal 65535 on SLOT and expects an exception of type `unimplemented`. Used only with the plain `callee` header. |
+| `unknown-child SLOT` | Like `unknown`, with a caller that expects a Node in pointer field 0 of the result. Append the promised Node immediately so later calls can target it while the parent is pending. Used only with the plain `callee` header. |
 | `local VALUE` | Append a fresh caller-hosted Node with this initial value. |
 | `echo SLOT ARG` | Call echo on SLOT with the capability in ARG. Append the promised Node to the slot table immediately. |
 | `next SLOT EXPECTED` | Call next on SLOT and check its returned counter. |
@@ -49,6 +50,10 @@ For `caller loopback`, the peer runs an ordinary C++ RPC server behind a gate on
 For `caller reverse`, the peer accepts root `next`, `read`, and `reject` instructions. It waits for every call in a batch, computes counter values in call delivery order, then sends the replies in reverse order using the caller’s question IDs. A `reject` instruction makes that particular read return a `failed` exception. A later batch uses the same connection and counter.
 
 For `callee reuse`, each batch contains a root branch and a read on its promised child. The peer keeps bootstrap question 0 open, assigns question 1 to the branch and question 2 to the read, and sends both calls before waiting. It accepts the two returns in either order, checks the child and its value, and sends Finish for both questions before reusing their IDs in the next batch.
+
+For `caller disconnect`, the peer answers a root read successfully. After the first sync it holds every read in the next batch. Receipt of the last read closes the socket with all those questions outstanding. The caller must observe a failure for each one, sync, and observe another failure on the same root after disconnect. The peer sends no individual exceptions.
+
+For `callee release`, the peer obtains three bootstrap references. It finishes each question with `releaseResultCaps = false` and calls `next` on the first reference. It then releases the first two references. When they share an export ID it sends one `Release` with count two. Otherwise it releases each ID separately. The second `next` uses the third reference and must observe the increment made by the first call.
 
 ## Results
 

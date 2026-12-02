@@ -1,6 +1,6 @@
 # RPC coverage ledger
 
-## Executable in version 0.3
+## Executable in version 0.4
 
 | Case | Adapter role | Rule and observable |
 | --- | --- | --- |
@@ -16,8 +16,11 @@
 | caller-interleaved-exception | Caller | Of two adjacent reads on the same Node, one succeeds and one fails. The peer reverses the entire batch. Each read and the surrounding counter calls must receive their own outcomes, and subsequent calls must succeed. |
 | callee-question-id-reuse | Callee | After Return and Finish, the peer reuses the same two IDs for a new branch and pipelined read. The reads must reach children 4, 7, and 2 in successive rounds. |
 | callee-unknown-method | Callee | A call to an unknown Node method must return an unimplemented exception. A concurrent counter call and a call issued after the exception must both succeed on the same connection. |
+| callee-failed-pipeline | Callee | Two reads are pipelined on the child result of an unimplemented method. Both must fail, a later read through the same reference must also fail, and independent root calls must advance its counter. |
+| caller-disconnect | Caller | After a successful root read, the wire peer disconnects with three reads outstanding. All three must fail before the deadline. A subsequent read on the existing root reference must also fail. |
+| callee-release-aliases | Callee | Finish three bootstrap questions while retaining their capabilities. Release two references, aggregating the count when they share an export ID. The third must still reach the same root and observe its counter. |
 
-The normative wire definitions for these cases are Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Exception.Type, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
+The normative wire definitions for these cases are Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Release, Exception.Type, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
 
 ## Regression provenance
 
@@ -30,11 +33,11 @@ The normative wire definitions for these cases are Bootstrap, Call.target, Promi
 
 ## Observed interoperability results
 
-| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | `caller-loopback-order` |
-| --- | --- | --- | --- |
-| C++ 1.1.0 | 8/8 | 12/12 | Passed |
-| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Timed out |
-| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | Passed |
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | `caller-loopback-order` |
+| --- | --- | --- | --- | --- |
+| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Timed out |
+| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | 15/15 | Passed |
 
 On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust with `sendResultsTo.yourself`. C++ then redirected the results with `takeFromOtherQuestion`. Rust left the completion future unpolled, so the caller waited until the deadline. The same workload also timed out against an ordinary C++ server with the gate removed and completed against an ordinary Rust server.
 
@@ -47,9 +50,9 @@ Rust 0.28.2 drives the redirected call to completion and sends `resultsSentElsew
 | Callbacks and cap tables | Retain a callback across separate calls and verify independent lifetimes when one of several aliases is released. |
 | Promises and Resolve | Calls queued across a promise resolving to another promise reach the final object once and in order. A rejection reaches every dependent call. |
 | Embargo and path shortening | Exercise promise rejection during path shortening and independent traffic on an unrelated capability. |
-| Finish, Release, and lifetime | Finishing one question or releasing one alias leaves independently retained references callable. Exercise both legal orderings of Finish crossing Return. |
+| Finish, Release, and lifetime | Exercise Finish crossing an outstanding Return and the implicit release of result capabilities. |
 | Tail calls | Results redirected to another question satisfy the original caller, including calls pipelined on its results. |
-| Shutdown | Outstanding calls and callbacks settle on disconnect. Unrelated connections continue to work. |
+| Shutdown | Disconnect during a callback. Verify a second live connection continues to work. |
 | Streaming | A later non-streaming read observes the effects of preceding streaming writes. |
 | Persistence and multi-vat profiles | Restore a saved capability across connections. Exercise three-party handoff with each vat under test and check delivery across the handoff. Define the transport profile for each case. |
 

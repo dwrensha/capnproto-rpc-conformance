@@ -4,14 +4,14 @@
 #include <string>
 #include <vector>
 
-enum class Operation { BRANCH, READ, REJECT, SYNC, LOCAL, ECHO, NEXT, INVOKE, AWAIT, UNKNOWN };
+enum class Operation { BRANCH, READ, REJECT, SYNC, LOCAL, ECHO, NEXT, INVOKE, AWAIT, UNKNOWN, UNKNOWN_CHILD };
 struct Step {
   Operation op;
   uint32_t source = 0;
   uint32_t arg = 0;
   uint32_t expected = 0;
 };
-enum class PeerMode { CLIENT, GATED_CHAIN, LOOPBACK, REVERSE_RETURNS, REUSE_QUESTIONS };
+enum class PeerMode { CLIENT, GATED_CHAIN, LOOPBACK, REVERSE_RETURNS, REUSE_QUESTIONS, DISCONNECT, RELEASE_ALIASES };
 struct Scenario {
   PeerMode peer;
   std::vector<Step> steps;

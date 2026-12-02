@@ -21,7 +21,7 @@ cargo build --locked --manifest-path adapters/rust/Cargo.toml
 build/rpc-conformance --adapter adapters/rust/target/debug/rust-adapter
 ```
 
-Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 and the pinned Rust capnp-rpc 0.28.2 adapter both pass all 12 cases in suite version 0.3.
+Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 and the pinned Rust capnp-rpc 0.28.2 adapter both pass all 15 cases in suite version 0.4.
 
 ## Add an implementation or case
 

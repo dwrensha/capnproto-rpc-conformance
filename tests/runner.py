@@ -63,3 +63,15 @@ with tempfile.TemporaryDirectory() as directory:
     held = [line.split()[2] for line in lines if line.startswith("Holding question ")]
     returned = [line.split()[2] for line in lines if line.startswith("Returning question ")]
     assert len(held) == 5 and returned == held[::-1], case
+
+    # Expect success for one of the unanswered reads. The client must report
+    # the transport failure to that call once all three reads reach the peer.
+    script.write_text("caller disconnect\nread 0 0\nsync\nreject 0\nread 0 0\n"
+                      "reject 0\nsync\nreject 0\n")
+    result = subprocess.run(
+        [runner, "--adapter", str(adapter), "--case", "caller-disconnect",
+         "--json", "--timeout", "3"], stdout=subprocess.PIPE, timeout=5)
+    case = json.loads(result.stdout)["cases"][0]
+    assert result.returncode == 1 and case["status"] == "fail", case
+    assert case["peer_log"].count("until disconnect") == 3, case
+    assert case["adapter_log"], case
