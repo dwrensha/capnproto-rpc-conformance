@@ -7,6 +7,7 @@
 #include <iostream>
 #include <optional>
 #include <system_error>
+#include <sys/socket.h>
 #include <unistd.h>
 
 namespace {
@@ -15,12 +16,19 @@ using capnp::rpc::MessageTarget;
 using capnp::rpc::Payload;
 
 template <typename Fill>
-void sendResults(uint32_t question, Fill fill) {
+void sendMessage(Fill fill) {
   capnp::MallocMessageBuilder message;
-  auto reply = message.initRoot<Message>().initReturn();
-  reply.setAnswerId(question);
-  fill(reply.initResults());
+  fill(message.initRoot<Message>());
   capnp::writeMessageToFd(STDOUT_FILENO, message);
+}
+
+template <typename Fill>
+void sendResults(uint32_t question, Fill fill) {
+  sendMessage([&](Message::Builder message) {
+    auto reply = message.initReturn();
+    reply.setAnswerId(question);
+    fill(reply.initResults());
+  });
 }
 
 void returnNode(uint32_t question, uint32_t exportId, bool bootstrap) {
@@ -53,8 +61,28 @@ void checkTarget(MessageTarget::Reader target, uint32_t parent, bool root) {
   KJ_REQUIRE(fields == (root ? 0u : 1u), "wrong promised-answer path");
 }
 
+// Handle bootstrap and lifetime messages while waiting for the next application call.
+kj::Own<capnp::StreamFdMessageReader> receiveCall(std::optional<uint32_t>& bootstrap) {
+  for (;;) {
+    auto incoming = kj::heap<capnp::StreamFdMessageReader>(STDIN_FILENO);
+    auto message = incoming->getRoot<Message>();
+    if (message.isBootstrap()) {
+      KJ_REQUIRE(!bootstrap, "duplicate bootstrap");
+      bootstrap = message.getBootstrap().getQuestionId();
+      returnNode(*bootstrap, 0, true);
+      continue;
+    }
+    if (message.isFinish() || message.isRelease()) continue;
+    KJ_REQUIRE(message.isCall() && bootstrap.has_value(), "expected a call after bootstrap",
+               static_cast<unsigned>(message.which()));
+    auto call = message.getCall();
+    KJ_REQUIRE(call.getInterfaceId() == capnp::typeId<Node>(), "wrong interface");
+    KJ_REQUIRE(call.getSendResultsTo().isCaller(), "expected results sent to caller");
+    return incoming;
+  }
+}
+
 void runGatedChain(const Scenario& scenario) {
-  // The caller profile currently defines one unbranched chain and a terminal read.
   KJ_REQUIRE(!scenario.steps.empty());
   for (size_t i = 0; i < scenario.steps.size(); ++i) {
     auto step = scenario.steps[i];
@@ -65,25 +93,13 @@ void runGatedChain(const Scenario& scenario) {
   std::vector<uint32_t> branches;
   uint32_t value = 0;
   for (;;) {
-    capnp::StreamFdMessageReader incoming(STDIN_FILENO);
-    auto message = incoming.getRoot<Message>();
-    if (message.isBootstrap()) {
-      KJ_REQUIRE(!bootstrap, "duplicate bootstrap in chain scenario");
-      bootstrap = message.getBootstrap().getQuestionId();
-      returnNode(*bootstrap, 0, true);
-      continue;
-    }
-    if (message.isFinish() || message.isRelease()) continue;
-    KJ_REQUIRE(message.isCall() && bootstrap.has_value(), "expected a call after bootstrap",
-               static_cast<unsigned>(message.which()));
-    auto call = message.getCall();
+    auto incoming = receiveCall(bootstrap);
+    auto call = incoming->getRoot<Message>().getCall();
     KJ_REQUIRE(std::find(branches.begin(), branches.end(), call.getQuestionId()) == branches.end(),
                "question ID already in use", call.getQuestionId());
     auto step = scenario.steps.at(branches.size());
     auto parent = branches.empty() ? *bootstrap : branches.back();
     checkTarget(call.getTarget(), parent, branches.empty());
-    KJ_REQUIRE(call.getInterfaceId() == capnp::typeId<Node>(), "wrong interface");
-    KJ_REQUIRE(call.getSendResultsTo().isCaller(), "expected results sent to caller");
     if (step.op == Operation::BRANCH) {
       KJ_REQUIRE(call.getMethodId() == 0, "expected branch");
       auto digit = call.getParams().getContent().getAs<Node::BranchParams>().getDigit();
@@ -105,6 +121,152 @@ void runGatedChain(const Scenario& scenario) {
     });
     break;
   }
+}
+
+// Hold a whole batch before answering any call. Compute counter values at
+// delivery time, then pair each outcome with its original wire question ID.
+void runReverseReturns(const Scenario& scenario) {
+  struct Pending {
+    uint32_t question;
+    Operation op;
+    uint32_t value;
+  };
+  std::vector<Pending> pending;
+  std::optional<uint32_t> bootstrap;
+  uint32_t counter = 0;
+  auto reply = [&]() {
+    while (!pending.empty()) {
+      auto result = pending.back();
+      pending.pop_back();
+      std::cerr << "Returning question " << result.question << '\n';
+      if (result.op == Operation::REJECT) {
+        sendMessage([&](Message::Builder message) {
+          auto ret = message.initReturn();
+          ret.setAnswerId(result.question);
+          auto error = ret.initException();
+          error.setType(capnp::rpc::Exception::Type::FAILED);
+          error.setReason("scripted read failure");
+        });
+      } else {
+        sendResults(result.question, [&](Payload::Builder payload) {
+          if (result.op == Operation::NEXT) {
+            payload.getContent().initAs<Node::NextResults>().setValue(result.value);
+          } else {
+            payload.getContent().initAs<Node::ReadResults>().setValue(result.value);
+          }
+        });
+      }
+    }
+  };
+  for (auto step: scenario.steps) {
+    if (step.op == Operation::SYNC) {
+      reply();
+      continue;
+    }
+    KJ_REQUIRE(step.source == 0 && (step.op == Operation::READ || step.op == Operation::NEXT ||
+               step.op == Operation::REJECT), "unsupported reverse-return instruction");
+    auto incoming = receiveCall(bootstrap);
+    auto call = incoming->getRoot<Message>().getCall();
+    checkTarget(call.getTarget(), *bootstrap, true);
+    KJ_REQUIRE(call.getMethodId() == (step.op == Operation::NEXT ? 2 : 1), "wrong method");
+    auto question = call.getQuestionId();
+    for (const auto& active: pending) {
+      KJ_REQUIRE(active.question != question, "question ID in use", question);
+    }
+    uint32_t value = step.op == Operation::NEXT ? counter++ : 0;
+    pending.push_back({question, step.op, value});
+    std::cerr << "Holding question " << question << " for reverse delivery\n";
+  }
+  reply();
+}
+
+template <typename Check>
+void receiveReturn(Check check) {
+  for (;;) {
+    capnp::StreamFdMessageReader incoming(STDIN_FILENO);
+    auto message = incoming.getRoot<Message>();
+    // The peer can export a promise for a Node. We only call promised answers
+    // and hold any references introduced by Resolve until the connection closes.
+    if (message.isResolve()) continue;
+    KJ_REQUIRE(message.isReturn(), "expected Return", static_cast<unsigned>(message.which()));
+    check(message.getReturn());
+    return;
+  }
+}
+
+void finish(uint32_t id) {
+  sendMessage([id](Message::Builder message) {
+    auto fin = message.initFinish();
+    fin.setQuestionId(id);
+    fin.setReleaseResultCaps(true);
+  });
+}
+
+void runQuestionReuse(const Scenario& scenario) {
+  // Keep bootstrap question 0 alive. Every round assigns question 1 to a
+  // different branch and pipelines question 2 onto the new branch's child.
+  sendMessage([](Message::Builder msg) { msg.initBootstrap().setQuestionId(0); });
+  receiveReturn([](capnp::rpc::Return::Reader ret) {
+    KJ_REQUIRE(ret.getAnswerId() == 0 && ret.isResults(), "bootstrap failed");
+  });
+  size_t index = 0;
+  uint32_t slot = 0;
+  while (index < scenario.steps.size()) {
+    auto branch = scenario.steps.at(index++);
+    auto read = scenario.steps.at(index++);
+    ++slot;
+    KJ_REQUIRE(branch.op == Operation::BRANCH && branch.source == 0 && branch.arg != 255 &&
+               read.op == Operation::READ && read.source == slot && read.arg == branch.arg,
+               "expected root branch followed by read of its child");
+    if (index < scenario.steps.size()) {
+      KJ_REQUIRE(scenario.steps.at(index++).op == Operation::SYNC, "expected sync between rounds");
+    }
+    sendMessage([&](Message::Builder msg) {
+      auto call = msg.initCall();
+      call.setQuestionId(1);
+      call.initTarget().initPromisedAnswer().setQuestionId(0);
+      call.setInterfaceId(capnp::typeId<Node>());
+      call.setMethodId(0);
+      call.initParams().getContent().initAs<Node::BranchParams>().setDigit(branch.arg);
+    });
+    sendMessage([](Message::Builder msg) {
+      auto call = msg.initCall();
+      call.setQuestionId(2);
+      auto target = call.initTarget().initPromisedAnswer();
+      target.setQuestionId(1);
+      target.initTransform(1)[0].setGetPointerField(0);
+      call.setInterfaceId(capnp::typeId<Node>());
+      call.setMethodId(1);
+      call.initParams().getContent().initAs<Node::ReadParams>();
+    });
+    bool gotBranch = false;
+    bool gotRead = false;
+    while (!gotBranch || !gotRead) {
+      receiveReturn([&](capnp::rpc::Return::Reader ret) {
+        auto id = ret.getAnswerId();
+        KJ_REQUIRE(ret.isResults(), "expected successful branch and read", id, slot);
+        auto content = ret.getResults().getContent();
+        if (id == 1 && !gotBranch) {
+          KJ_REQUIRE(content.getAs<Node::BranchResults>().hasChild(), "missing child", slot);
+          gotBranch = true;
+        } else {
+          KJ_REQUIRE(id == 2 && !gotRead, "unexpected answer ID", id, slot);
+          auto value = content.getAs<Node::ReadResults>().getValue();
+          KJ_REQUIRE(value == read.arg, "read reached the wrong child", slot, value, read.arg);
+          gotRead = true;
+        }
+      });
+    }
+    finish(2);
+    finish(1);
+  }
+  finish(0);
+  if (shutdown(STDOUT_FILENO, SHUT_WR) < 0) {
+    throw std::system_error(errno, std::generic_category(), "shutdown");
+  }
+}
+
+void waitForDisconnect() {
   // Keep the transport alive until the adapter has consumed and checked its replies.
   char buffer[1024];
   for (;;) {
@@ -120,14 +282,29 @@ int main(int argc, char** argv) {
     KJ_REQUIRE(argc == 2, "usage: conformance-peer CASE");
     auto scenario = loadScenario(argv[1]);
     auto io = kj::setupAsyncIo();
-    if (scenario.loopbackGate) {
-      auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);
-      runLoopbackServer(*stream, io.waitScope);
-    } else if (scenario.role == "caller") {
-      runGatedChain(scenario);
-    } else {
-      auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);
-      runClient(scenario, *stream, io.waitScope);
+    switch (scenario.peer) {
+      case PeerMode::LOOPBACK: {
+        auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);
+        runLoopbackServer(*stream, io.waitScope);
+        break;
+      }
+      case PeerMode::CLIENT: {
+        auto stream = io.lowLevelProvider->wrapSocketFd(STDIN_FILENO);
+        runClient(scenario, *stream, io.waitScope);
+        break;
+      }
+      case PeerMode::GATED_CHAIN:
+        runGatedChain(scenario);
+        waitForDisconnect();
+        break;
+      case PeerMode::REVERSE_RETURNS:
+        runReverseReturns(scenario);
+        waitForDisconnect();
+        break;
+      case PeerMode::REUSE_QUESTIONS:
+        runQuestionReuse(scenario);
+        waitForDisconnect();
+        break;
     }
     return 0;
   } catch (const std::exception& e) {

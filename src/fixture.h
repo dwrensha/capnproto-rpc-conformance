@@ -4,16 +4,16 @@
 #include <string>
 #include <vector>
 
-enum class Operation { BRANCH, READ, REJECT, SYNC, LOCAL, ECHO, NEXT, INVOKE, AWAIT };
+enum class Operation { BRANCH, READ, REJECT, SYNC, LOCAL, ECHO, NEXT, INVOKE, AWAIT, UNKNOWN };
 struct Step {
   Operation op;
   uint32_t source = 0;
   uint32_t arg = 0;
   uint32_t expected = 0;
 };
+enum class PeerMode { CLIENT, GATED_CHAIN, LOOPBACK, REVERSE_RETURNS, REUSE_QUESTIONS };
 struct Scenario {
-  std::string role;
-  bool loopbackGate = false;
+  PeerMode peer;
   std::vector<Step> steps;
 };
 

@@ -1,0 +1,9 @@
+callee reuse
+branch 0 4
+read 1 4
+sync
+branch 0 7
+read 2 7
+sync
+branch 0 2
+read 3 2

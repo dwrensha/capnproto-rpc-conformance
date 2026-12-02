@@ -79,11 +79,12 @@ Scenario loadScenario(const char* path) {
   Scenario scenario;
   std::string line;
   std::getline(input, line);
-  scenario.loopbackGate = line == "caller loopback";
-  scenario.role = scenario.loopbackGate ? "caller" : line;
-  if (scenario.role != "caller" && scenario.role != "callee") {
-    throw std::runtime_error("expected caller or callee role in " + std::string(path));
-  }
+  if (line == "callee") scenario.peer = PeerMode::CLIENT;
+  else if (line == "caller") scenario.peer = PeerMode::GATED_CHAIN;
+  else if (line == "caller loopback") scenario.peer = PeerMode::LOOPBACK;
+  else if (line == "caller reverse") scenario.peer = PeerMode::REVERSE_RETURNS;
+  else if (line == "callee reuse") scenario.peer = PeerMode::REUSE_QUESTIONS;
+  else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
   while (std::getline(input, line)) {
     std::istringstream fields(line);
@@ -98,6 +99,10 @@ Scenario loadScenario(const char* path) {
     if (op == "sync") step = {Operation::SYNC};
     else if (op == "local") step = {Operation::LOCAL, 0, operand(fields)};
     else if (op == "await") step = {Operation::AWAIT, slot()};
+    else if (op == "unknown") {
+      KJ_REQUIRE(scenario.peer == PeerMode::CLIENT, "unknown is a callee-only instruction");
+      step = {Operation::UNKNOWN, slot()};
+    }
     else if (op == "reject") step = {Operation::REJECT, slot()};
     else if (op == "read") step = {Operation::READ, slot(), operand(fields)};
     else if (op == "next") step = {Operation::NEXT, slot(), operand(fields)};
@@ -146,6 +151,15 @@ void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScop
         slots.push_back({promise.getNode(), promise.ignoreResult()});
         break;
       }
+      case Operation::UNKNOWN:
+        // Simulate a newer client calling an ordinal absent from this fixture.
+        checks.push_back(node.typelessRequest(capnp::typeId<Node>(), 0xffff, nullptr, {}).send().then(
+            [](auto) { KJ_FAIL_REQUIRE("unknown method unexpectedly succeeded"); },
+            [](kj::Exception&& error) {
+              KJ_REQUIRE(error.getType() == kj::Exception::Type::UNIMPLEMENTED,
+                         "expected an unimplemented-method exception", error);
+            }));
+        break;
       case Operation::READ:
         checks.push_back(checkValue(node.readRequest().send(), step.arg, step.source));
         break;

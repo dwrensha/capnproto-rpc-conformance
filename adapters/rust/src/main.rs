@@ -100,7 +100,12 @@ impl Slot {
 async fn run_client(root: node::Client, path: &str) -> Result<(), Box<dyn Error>> {
     let script = std::fs::read_to_string(path)?;
     let mut lines = script.lines();
-    if !matches!(lines.next(), Some("caller" | "caller loopback")) {
+    // Peer scheduling options after the role do not affect the client workload.
+    if lines
+        .next()
+        .and_then(|header| header.split_whitespace().next())
+        != Some("caller")
+    {
         return Err("expected caller case".into());
     }
     let mut slots = vec![Slot {

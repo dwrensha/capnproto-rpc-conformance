@@ -49,3 +49,17 @@ with tempfile.TemporaryDirectory() as directory:
     assert result.returncode == 1 and case["status"] == "fail", case
     assert "unexpected result" in case["adapter_log"], case
     assert "queued frames in arrival order" in case["peer_log"], case
+
+    # Keep the wire calls identical but assign one read's failure to its neighbor.
+    script.write_text("caller reverse\nnext 0 0\nreject 0\nread 0 0\nnext 0 1\n"
+                      "next 0 2\nsync\nread 0 0\nnext 0 3\n")
+    result = subprocess.run(
+        [runner, "--adapter", str(adapter), "--case", "caller-interleaved-exception",
+         "--json", "--timeout", "3"], stdout=subprocess.PIPE, timeout=5)
+    case = json.loads(result.stdout)["cases"][0]
+    assert result.returncode == 1 and case["status"] == "fail", case
+    assert "read unexpectedly succeeded" in case["adapter_log"], case
+    lines = case["peer_log"].splitlines()
+    held = [line.split()[2] for line in lines if line.startswith("Holding question ")]
+    returned = [line.split()[2] for line in lines if line.startswith("Returning question ")]
+    assert len(held) == 5 and returned == held[::-1], case

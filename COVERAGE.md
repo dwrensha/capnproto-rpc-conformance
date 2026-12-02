@@ -1,6 +1,6 @@
 # RPC coverage ledger
 
-## Executable in version 0.2
+## Executable in version 0.3
 
 | Case | Adapter role | Rule and observable |
 | --- | --- | --- |
@@ -12,8 +12,12 @@
 | callee-promised-argument | Callee | Pass a promised echo result as a capability argument before awaiting it. The callee invokes the intended callback, advancing the original Node’s counter exactly once. |
 | callee-loopback-order | Callee | Echo a caller-hosted capability. Four calls via the same pipeline reference, issued on either side of echo completion, receive consecutive values and advance the original counter. |
 | caller-loopback-order | Caller | The peer holds the early calls across the echo return. Later calls on the same reference must preserve delivery order. After the root-read marker, the peer drains the buffered messages in order. |
+| caller-reverse-returns | Caller | Four outstanding calls on the same Node return distinct counter values. The peer sends the replies in reverse order. Each call must still yield its own value, and the next batch must observe counter 4. |
+| caller-interleaved-exception | Caller | Of two adjacent reads on the same Node, one succeeds and one fails. The peer reverses the entire batch. Each read and the surrounding counter calls must receive their own outcomes, and subsequent calls must succeed. |
+| callee-question-id-reuse | Callee | After Return and Finish, the peer reuses the same two IDs for a new branch and pipelined read. The reads must reach children 4, 7, and 2 in successive rounds. |
+| callee-unknown-method | Callee | A call to an unknown Node method must return an unimplemented exception. A concurrent counter call and a call issued after the exception must both succeed on the same connection. |
 
-The normative wire definitions for these cases are Bootstrap, Call.target, PromisedAnswer.transform, Return, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
+The normative wire definitions for these cases are Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Exception.Type, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
 
 ## Regression provenance
 
@@ -26,11 +30,11 @@ The normative wire definitions for these cases are Bootstrap, Call.target, Promi
 
 ## Observed interoperability results
 
-| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 cases passed | `caller-loopback-order` |
-| --- | --- | --- |
-| C++ 1.1.0 | 8/8 | Passed |
-| Rust capnp-rpc 0.28.1 | 7/8 | Timed out |
-| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | Passed |
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | `caller-loopback-order` |
+| --- | --- | --- | --- |
+| C++ 1.1.0 | 8/8 | 12/12 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Timed out |
+| Rust capnp-rpc 0.28.2 (pinned) | 8/8 | 12/12 | Passed |
 
 On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust with `sendResultsTo.yourself`. C++ then redirected the results with `takeFromOtherQuestion`. Rust left the completion future unpolled, so the caller waited until the deadline. The same workload also timed out against an ordinary C++ server with the gate removed and completed against an ordinary Rust server.
 
@@ -40,7 +44,6 @@ Rust 0.28.2 drives the redirected call to completion and sends `resultsSentElsew
 
 | Protocol area | Candidate observation |
 | --- | --- |
-| Bootstrap and ordinary calls | Several simultaneous questions receive their own results even when answered in reverse order. An unknown method leaves other calls usable. |
 | Callbacks and cap tables | Retain a callback across separate calls and verify independent lifetimes when one of several aliases is released. |
 | Promises and Resolve | Calls queued across a promise resolving to another promise reach the final object once and in order. A rejection reaches every dependent call. |
 | Embargo and path shortening | Exercise promise rejection during path shortening and independent traffic on an unrelated capability. |
