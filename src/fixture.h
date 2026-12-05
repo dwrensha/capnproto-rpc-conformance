@@ -11,7 +11,11 @@ struct Step {
   uint32_t arg = 0;
   uint32_t expected = 0;
 };
-enum class PeerMode { CLIENT, GATED_CHAIN, LOOPBACK, REVERSE_RETURNS, REUSE_QUESTIONS, DISCONNECT, RELEASE_ALIASES, RESOLVE, FINISH_PARENT, FINISH_CROSSING, REDIRECT, TRIBBLE, TRIBBLE_RESOLVE };
+enum class PeerMode { CLIENT, GATED_CHAIN, LOOPBACK, REVERSE_RETURNS, REUSE_QUESTIONS, DISCONNECT, RELEASE_ALIASES, RESOLVE, FINISH_PARENT, FINISH_CROSSING, REDIRECT, TRIBBLE, TRIBBLE_RESOLVE,
+  ABORT, CALLBACK_ALIASES, UNKNOWN_INTERFACE, UNIMPLEMENTED_MESSAGE, CAP_DESCRIPTORS, ENCODING,
+  RELEASE_PARAMS, CANCEL_CALLBACK, DISCONNECT_CALLBACK, DISEMBARGO, RESOLVE_EXPORT, RELEASE_PROMISE,
+  TAKE_FROM_OTHER, REDIRECT_EXCEPTION,
+  CONCURRENT_CALLS, NO_FINISH, EXCEPTION_TYPES };
 struct Scenario {
   PeerMode peer;
   std::vector<Step> steps;
@@ -22,5 +26,6 @@ Node::Client makeNode(uint32_t value);
 void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScope& wait);
 void runServer(kj::AsyncIoStream& stream, kj::WaitScope& wait);
 void runTribbleServer(PeerMode mode);
+void runWireCallee(PeerMode mode);
 void runRedirectServer(kj::AsyncIoStream& stream, kj::WaitScope& wait);
 void runLoopbackServer(kj::AsyncIoStream& stream, kj::WaitScope& wait);

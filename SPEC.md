@@ -1,4 +1,4 @@
-# Adapter contract, version 0.7
+# Adapter contract, version 0.8
 
 ## Process and transport
 
@@ -52,7 +52,7 @@ Issue calls in script order through the implementation’s public RPC API. A bat
 
 For plain `callee` cases, the C++ peer drives the script as a normal client and checks the outcomes. For `caller-chain`, the scripted peer answers bootstrap immediately, then holds every branch result until the terminal read arrives. It checks the method, digit, preceding question ID, and child pointer-field transform at each hop. It accepts either a direct call on the bootstrap export or a call pipelined on bootstrap, ignores no-op transforms, and uses question IDs chosen by the adapter. It then returns the actual values and waits for the adapter to finish its checks.
 
-The plain `caller` header supports a single positive chain followed by one read. Plain `callee` files accept all instructions.
+The plain `caller` header supports a single positive chain followed by one read. Plain `callee` files accept all instructions. A callee file that names a wire schedule defined below can consist of the header alone. The peer then follows that fixed schedule against the adapter’s ordinary server.
 
 For `caller loopback`, the peer runs an ordinary C++ RPC server behind a gate on its incoming stream. It buffers echo until it observes a next targeting the echo’s promised answer, then delivers only echo. The client can receive the answer identifying its own Node while earlier next calls are still in transit. The script waits for echo, issues more next calls on the same slot, and issues an independent root read as a marker. Receipt of that read opens the gate and delivers all held messages in arrival order. The reported counter values reveal any overtaking. The client may keep proxying calls or shorten the path to its local Node. The callee variant uses a normal client with the same application workload. New wire assertions should identify which event opens a gate and which legal alternatives the assertion accepts. Every transport direction preserves message order.
 
@@ -75,6 +75,40 @@ For `caller redirect`, an invoke registers a caller-hosted callback and advances
 For `caller tribble`, the setup read confirms that the peer holds the caller’s unresolved echo argument. The caller fulfills it with the peer’s root and issues an early next through the echo pipeline. The peer waits for that call and, for a `senderPromise`, its Resolve to the root. A `senderHosted` forwarding proxy can proceed without Resolve. The peer answers echo with `receiverHosted` naming the caller’s original export, and forwards the early next through that export. It holds the forwarded call and subsequent outbound traffic in order. After awaiting echo, the caller issues a second next on the same pipeline and a root read. Receipt of this independent read opens the gate, even if the caller has queued the second next locally. The peer forwards further calls to the old pipeline along the original route and answers loopback Disembargo requests on that route. The two pipeline calls must receive 0 and 1 in issue order, and a direct root next after sync must receive 2.
 
 For `caller tribble-resolve`, begin returns a peer-hosted promise Q and a destination D with counter 40. The caller obtains Q from the completed response. It uses reflect-echo on D to export its own promise P and fulfill P with D. It sends next on Q, then advances the root. Once the peer has the early next, the advance, and the caller’s resolution (if P was exported as a promise), it returns the echo and sends an explicit Resolve for Q naming the original caller export P as `receiverHosted`. Resolve precedes the advance acknowledgement on the same stream. The caller then sends another next on the same Q and a root read. As in the echo case, the root read releases the early forwarded call and all following traffic in order. Both continuing to forward through Q and shortening the route after preserving order are valid. The early and late calls must receive 40 and 41 respectively. After sync, a direct next on D must receive 42.
+
+For `caller abort`, the schedule matches `caller disconnect`, and the peer sends an Abort message before closing the socket.
+
+For `caller no-finish`, the peer follows the `caller reverse` schedule and sets `noFinishNeeded` on every Return. The caller may send Finish or omit it. Later batches on the same connection must still receive their own values.
+
+For `caller exception-types`, the peer follows the `caller reverse` schedule. Successive `reject` instructions receive exceptions of type `failed`, `overloaded`, `disconnected`, `unimplemented`, and the undefined value 77. Each is a failure of that call alone. The connection stays usable.
+
+For `caller callback-aliases`, two outstanding invoke calls carry the same caller-hosted Node. The peer calls next on each parameter reference and expects 40 and 41. It answers the first invoke with `releaseParamCaps = true` and the second with `releaseParamCaps = false`. On the following root read it calls next through the second reference and expects 42 before answering. On the final root read it sends Release for that reference. The two descriptors can share an export ID or use separate ones.
+
+The remaining schedules drive an adapter server at the wire level. The peer bootstraps with question 0 and addresses the root by its export ID unless stated otherwise. Where a schedule uses a callback, the peer exports its own Node as `senderHosted` ID 7 with counter 40. The peer ignores Resolve messages it does not need. After the last check it finishes its questions, closes its write side, and reads until the adapter disconnects.
+
+For `callee unknown-interface`, a call with an unassigned interface ID is sent together with a root next. The first must return an `unimplemented` exception. The second and a later next return 0 and 1.
+
+For `callee unimplemented-message`, the peer sends a Join message and then a message whose union discriminant is 200. The adapter must answer each with `unimplemented` echoing the message, and a root next must then return 0.
+
+For `callee cap-descriptors`, the peer passes capabilities the adapter hosts. An echo names the child of a returned branch as `receiverAnswer`, and a read pipelined on the echo returns the child’s value 4. An invoke names the root as `receiverHosted` and returns the root counter 0. An invoke whose descriptor is `none` fails. Root next calls after each step return 1 and 2.
+
+For `callee encoding`, the peer sends Bootstrap, a branch pipelined on the bootstrap answer, and a read pipelined on the branch, all before reading. The read’s transform surrounds the child field with `noop` steps. A second branch and read use messages split into one-word segments. A third read targets the second branch’s answer after its Return and before its Finish. A final next sets `noPromisePipelining`. The reads return 4, 7, and 7 and the next returns 0.
+
+For `callee concurrent-calls`, the peer sends 256 root next calls with question IDs descending from 5000 in steps of three, then collects the answers in reverse. Each call must return its position in send order. After Finish for all of them a further next returns 256.
+
+For `callee release-params`, two invoke calls each carry the callback. The adapter’s two next calls on it receive 40 and 41, and the invokes return those values in issue order. Each descriptor grants one reference. The adapter gives each back either with `releaseParamCaps` on the invoke’s Return or with Release. The peer waits until both are returned, then checks a root read. It fails on any further Release and on a callback call made after the last reference is gone.
+
+For `callee cancel-callback`, the peer sends invoke with the callback, waits for the adapter’s next on it, and sends Finish for the invoke. A root next must return 0 while the callback is outstanding. The peer then answers the callback with 40 and checks that another root next returns 1. Before shutdown the adapter must send exactly one Return for the invoke, either `canceled`, an exception, or the result 40. It must also send Finish for its callback question and give back its callback reference exactly once.
+
+For `callee disconnect-callback`, the peer sends invoke with the callback, waits for the adapter’s next on it, and closes the socket. The adapter must exit successfully.
+
+For `callee disembargo`, the peer sends echo with the callback and two next calls pipelined on the echo result. The adapter forwards those calls to the callback, where they receive 40 and 41. The adapter may answer them directly or with `takeFromOtherQuestion` naming a forwarded call that had `sendResultsTo.yourself`. If the echo Return names the callback as `receiverHosted`, the peer sends Disembargo with `senderLoopback` targeting the echo’s promised result. The adapter must reply with `receiverLoopback` carrying the same ID and targeting export 7, after both forwarded calls. An adapter that returns a proxy receives no Disembargo.
+
+For `callee resolve-export`, the peer calls begin, finishes it with `releaseResultCaps = false`, sends next on the pending export, and advances the root to fulfill. If the pending Node was a `senderPromise`, the adapter must send Resolve naming a hosted capability. The peer releases the promise and the destination reference from begin. The queued next returns 40, and a next on the reference that Resolve carried returns 41. If the pending Node was `senderHosted`, the peer uses it as that reference.
+
+For `callee release-promise`, the peer sends the fulfilling advance followed at once by Release of the pending export. The Release crosses any Resolve the adapter sends. The peer releases the capability in such a Resolve. Two next calls on the destination return 40 and 41 and a root read returns 0.
+
+For `callee redirect`, the peer sends invoke with the callback and waits for the adapter’s next on it. It then sends a root next with `sendResultsTo.yourself` and answers the callback with `takeFromOtherQuestion` naming that call. The invoke must return the root counter 0, the redirected call must return `resultsSentElsewhere`, and a later root next returns 1. For `callee redirect-exception`, the redirected call names method ordinal 65535. The invoke must fail. The redirected call returns `resultsSentElsewhere` or the exception, and a later root next returns 0.
 
 ## Results
 

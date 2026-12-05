@@ -1,6 +1,6 @@
 # RPC coverage ledger
 
-## Executable in version 0.7
+## Executable in version 0.8
 
 | Case | Adapter role | Rule and observable |
 | --- | --- | --- |
@@ -28,8 +28,25 @@
 | caller-redirected-result | Caller | Explicitly tail-call a callback after observing a pipelined next. Check the matching redirected return and acknowledgement. Calls through the pipeline, actual result, and original root advance the same counter. |
 | caller-tribble-receiver-hosted | Caller | Reflect the caller’s locally fulfilled promise back as `receiverHosted`. Two calls on the same echo pipeline straddle its Return and must receive 0 and 1 in order. A direct root call then receives 2. |
 | caller-tribble-resolve | Caller | Send two calls on the same imported promise across an explicit Resolve to a reflected caller export. They must receive 40 and 41 in issue order, followed by 42 on the destination. |
+| caller-abort | Caller | The peer sends Abort with three reads outstanding and closes. All three fail, and a later read on the root also fails. |
+| caller-no-finish | Caller | Every Return sets `noFinishNeeded`. Calls in later batches still receive their own values whether or not the caller sends Finish. |
+| caller-exception-types | Caller | Five reads fail with each defined exception type and one undefined type. Interleaved and later counter calls succeed on the same connection. |
+| caller-callback-aliases | Caller | Two invoke calls carry the same local Node. One Return releases its parameter reference with `releaseParamCaps`. The other reference still reaches the Node in a later call and observes counter 42. |
+| callee-unknown-interface | Callee | A call on an unknown interface ID returns `unimplemented`. A concurrent and a later counter call succeed. |
+| callee-unimplemented-message | Callee | A Join message and a message with an undefined type are each echoed in `unimplemented`. The root then answers a call. |
+| callee-cap-descriptors | Callee | Parameters described as `receiverAnswer` and `receiverHosted` reach the adapter’s own child and root. A `none` descriptor is a null capability whose call fails. |
+| callee-call-encoding | Callee | Calls pipelined on an unreturned bootstrap, `noop` transform steps, messages in one-word segments, a target answer that has returned, and the `noPromisePipelining` hint all reach the intended Node. |
+| callee-concurrent-calls | Callee | 256 outstanding calls with sparse descending question IDs each return their position in send order. |
+| callee-release-params | Callee | Two calls carry the same peer-hosted callback. The adapter gives back exactly two references after the calls complete and none afterwards. |
+| callee-cancel-callback | Callee | Finish arrives while the call waits on a callback. The root keeps serving, the canceled call gets exactly one Return, and the callback question and reference are retired once. |
+| callee-disconnect-callback | Callee | The peer disconnects while the adapter waits on a callback. The server exits successfully. |
+| callee-disembargo | Callee | Calls pipelined on an echo of the peer’s own capability are forwarded back in order. The Disembargo loopback follows them and targets the reflected export. |
+| callee-resolve-export | Callee | An exported promise is followed by Resolve. The reference in Resolve outlives Release of the promise and of the destination’s earlier reference. |
+| callee-release-promise | Callee | Release of an exported promise crosses its Resolve. The destination and root remain usable. |
+| callee-redirected-result | Callee | A call with `sendResultsTo.yourself` returns `resultsSentElsewhere`, and the callback answered with `takeFromOtherQuestion` yields its value. |
+| callee-redirect-exception | Callee | A redirected call fails. The callback that takes its outcome fails, and the root keeps serving. |
 
-The normative wire definitions for these cases include Bootstrap, Call.target, PromisedAnswer.transform, Return, Finish, Release, Exception.Type, Resolve, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
+The normative wire definitions for these cases include Bootstrap, Call.target, Call.sendResultsTo, PromisedAnswer.transform, Return, Finish, Release, Abort, Unimplemented, Exception.Type, Resolve, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
 
 ## Regression provenance
 
@@ -47,13 +64,13 @@ The normative wire definitions for these cases include Bootstrap, Call.target, P
 
 ## Observed interoperability results
 
-| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | Suite 0.6 | Suite 0.7 | `caller-loopback-order` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 26/26 | Passed |
-| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Untested | Timed out |
-| Rust capnp-rpc 0.28.2 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 25/26 | Passed |
-| Rust capnp-rpc 0.28.3 (pinned) | Untested | Untested | Untested | Untested | Untested | 26/26 | Passed |
-| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | 22/26 | Failed |
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | Suite 0.6 | Suite 0.7 | Suite 0.8 | `caller-loopback-order` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 26/26 | 43/43 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Untested | Untested | Timed out |
+| Rust capnp-rpc 0.28.2 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 25/26 | Untested | Passed |
+| Rust capnp-rpc 0.28.3 (pinned) | Untested | Untested | Untested | Untested | Untested | 26/26 | 42/43 | Passed |
+| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | 22/26 | 37/43 | Failed |
 
 Go v3.1.0-alpha.2 reports an unhandled `takeFromOtherQuestion` return from the C++ peer in both caller-loopback-order and caller-redirected-result. The standalone case times out on Rust 0.28.1 and passes on 0.28.2.
 
@@ -65,16 +82,25 @@ On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust w
 
 Rust 0.28.2 drives the redirected call to completion and sends `resultsSentElsewhere` when the result is claimed or discarded. The existing case passes with the released crate. [Rust release changelog](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md)
 
+In callee-cancel-callback, Rust 0.28.3 cancels the invoke when Finish arrives. It sends Finish for its callback question and Release for the callback, and never sends a Return for the invoke. The Finish definition allows a `canceled` Return or a normal Return after completion. A C++ caller keeps a finished question in its table until the Return arrives, so the missing Return leaves that question ID reserved for the life of the connection. C++ 1.1.0 sends `canceled` once the callback returns. Go v3.1.0-alpha.2 sends an exception Return after canceling its callback question.
+
+In callee-redirected-result and callee-redirect-exception, Go v3.1.0-alpha.2 answers the peer’s Call with `sendResultsTo.yourself` with `unimplemented`. This is the callee-side counterpart of its failures in caller-loopback-order and caller-redirected-result.
+
+C++ 1.1.0 fails a call whose target is the bootstrap answer with a `noop` transform step, reporting "Invalid pipeline transform". It accepts the same step on the answer to an ordinary call. callee-call-encoding uses `noop` only on ordinary answers so that the reference adapter passes. The bootstrap variant has no case.
+
+The Go results use an adapter binary built on 2026-12-01 from the current sources. No Go toolchain was available when the 0.8 cases were added.
+
 ## Open coverage
 
 | Protocol area | Candidate observation |
 | --- | --- |
-| Callbacks and cap tables | Retain a callback across separate calls and verify independent lifetimes when one of several aliases is released. |
-| Promises and Resolve | Release the last import while its resolution is in flight. Check the lifetime of the resolved capability. |
+| Promises and Resolve | In the caller role, drop the last reference to an imported promise while its Resolve is in flight. Resolve an exported promise to a capability the peer hosts and check the Disembargo the adapter sends. |
 | Embargo and path shortening | Exercise promise rejection during path shortening and independent traffic on an unrelated capability. |
-| Finish, Release, and lifetime | Exercise cancellation of a callback that still owns capability arguments. |
-| Tail calls | Propagate an exception through a redirected result and its dependents. |
-| Shutdown | Disconnect during a callback. Verify a second live connection continues to work. |
+| Finish, Release, and lifetime | Finish with `releaseResultCaps` and check that the result exports are gone. Cancel a call that has pipelined dependents. |
+| Tail calls | Pipeline calls on a redirected result that fails. Finish a redirected call before its result is claimed. |
+| Shutdown | Send Abort to a serving adapter and define its exit status. Verify a second live connection continues to work. |
+| Protocol errors | Send a duplicate question ID, a Return for an unknown question, and a call on an unknown export. Define whether the adapter aborts or answers. |
+| Message encoding | Use `noop` in a transform on the bootstrap answer. Send packed-size limits, deep transforms, and large payloads. |
 | Streaming | Propagate a streaming call failure to a subsequent call on the same capability. |
 | Persistence and multi-vat profiles | Restore a saved capability across connections. Exercise three-party handoff with each vat under test and check delivery across the handoff. Define the transport profile for each case. |
 

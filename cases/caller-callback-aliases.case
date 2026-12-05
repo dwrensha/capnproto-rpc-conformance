@@ -1,0 +1,9 @@
+caller callback-aliases
+local 40
+invoke 0 1 40
+invoke 0 1 41
+sync
+read 0 0
+sync
+next 1 43
+read 0 0

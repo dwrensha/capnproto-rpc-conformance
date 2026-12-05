@@ -66,15 +66,27 @@ with tempfile.TemporaryDirectory() as directory:
 
     # Expect success for one of the unanswered reads. The client must report
     # the transport failure to that call once all three reads reach the peer.
-    script.write_text("caller disconnect\nread 0 0\nsync\nreject 0\nread 0 0\n"
-                      "reject 0\nsync\nreject 0\n")
+    # The same holds when the peer announces the failure with Abort.
+    for schedule in ("disconnect", "abort"):
+        script.write_text(f"caller {schedule}\nread 0 0\nsync\nreject 0\nread 0 0\n"
+                          "reject 0\nsync\nreject 0\n")
+        result = subprocess.run(
+            [runner, "--adapter", str(adapter), "--case", f"caller-{schedule}",
+             "--json", "--timeout", "3"], stdout=subprocess.PIPE, timeout=5)
+        case = json.loads(result.stdout)["cases"][0]
+        assert result.returncode == 1 and case["status"] == "fail", case
+        assert case["peer_log"].count("until disconnect") == 3, case
+        assert case["adapter_log"], case
+
+    # Expect a counter that omits the peer's callback through the retained alias.
+    script.write_text("caller callback-aliases\nlocal 40\ninvoke 0 1 40\ninvoke 0 1 41\nsync\n"
+                      "read 0 0\nsync\nnext 1 42\nread 0 0\n")
     result = subprocess.run(
-        [runner, "--adapter", str(adapter), "--case", "caller-disconnect",
+        [runner, "--adapter", str(adapter), "--case", "caller-callback-aliases",
          "--json", "--timeout", "3"], stdout=subprocess.PIPE, timeout=5)
     case = json.loads(result.stdout)["cases"][0]
     assert result.returncode == 1 and case["status"] == "fail", case
-    assert case["peer_log"].count("until disconnect") == 3, case
-    assert case["adapter_log"], case
+    assert "unexpected result" in case["adapter_log"], case
 
     # Retain the echo result through the final read. The retained root still
     # works, but the independent credit on the discarded export is outstanding.

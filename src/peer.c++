@@ -82,6 +82,50 @@ uint32_t receiveBegin(std::optional<uint32_t>& bootstrap) {
   return beginId;
 }
 
+kj::Maybe<capnp::rpc::CapDescriptor::Reader> capField(Payload::Reader payload, unsigned field) {
+  // Read the pointer through a table that records the index it selects.
+  class IndexTable final: public capnp::_::CapTableReader {
+  public:
+    std::optional<uint> index;
+    kj::Maybe<kj::Own<capnp::ClientHook>> extractCap(uint i) override {
+      index = i;
+      return capnp::ClientHook::from(makeNode(0));
+    }
+  } table;
+  capnp::BuilderCapabilityTable registersBrokenCapFactory;
+  auto pointer = capnp::_::PointerHelpers<capnp::AnyPointer>::getInternalReader(payload.getContent());
+  auto pointers = capnp::AnyPointer::Reader(pointer.imbue(&table)).getAs<capnp::AnyStruct>()
+      .getPointerSection();
+  if (field >= pointers.size()) return nullptr;
+  pointers[field].getAs<capnp::Capability>();
+  if (!table.index) return nullptr;
+  auto caps = payload.getCapTable();
+  KJ_REQUIRE(*table.index < caps.size(), "capability index outside the cap table", *table.index);
+  return caps[*table.index];
+}
+
+void finish(uint32_t id, bool releaseResultCaps) {
+  sendMessage([=](Message::Builder message) {
+    auto fin = message.initFinish();
+    fin.setQuestionId(id);
+    fin.setReleaseResultCaps(releaseResultCaps);
+  });
+}
+
+void release(uint32_t id, uint32_t count) {
+  sendMessage([=](Message::Builder msg) {
+    auto release = msg.initRelease();
+    release.setId(id);
+    release.setReferenceCount(count);
+  });
+}
+
+void shutdownWrites() {
+  if (shutdown(STDOUT_FILENO, SHUT_WR) < 0) {
+    throw std::system_error(errno, std::generic_category(), "shutdown");
+  }
+}
+
 }  // namespace wire
 
 namespace {
@@ -131,6 +175,8 @@ void runGatedChain(const Scenario& scenario) {
 // Hold a whole batch before answering any call. Compute counter values at
 // delivery time, then pair each outcome with its original wire question ID.
 void runReverseReturns(const Scenario& scenario) {
+  auto mode = scenario.peer;
+  uint16_t failures = 0;
   struct Pending {
     uint32_t question;
     Operation op;
@@ -151,14 +197,21 @@ void runReverseReturns(const Scenario& scenario) {
           auto error = ret.initException();
           error.setType(capnp::rpc::Exception::Type::FAILED);
           error.setReason("scripted read failure");
+          if (mode == PeerMode::EXCEPTION_TYPES) {
+            // Every defined type, then one from a future protocol revision.
+            const uint16_t types[] = {0, 1, 2, 3, 77};
+            auto type = types[failures++ % 5];
+            capnp::AnyStruct::Builder(kj::mv(error)).getDataSection()[0] = type;
+            std::cerr << "Exception type " << type << '\n';
+          }
         });
       } else {
-        sendResults(result.question, [&](Payload::Builder payload) {
-          if (result.op == Operation::NEXT) {
-            payload.getContent().initAs<Node::NextResults>().setValue(result.value);
-          } else {
-            payload.getContent().initAs<Node::ReadResults>().setValue(result.value);
-          }
+        sendMessage([&](Message::Builder message) {
+          auto ret = message.initReturn();
+          ret.setAnswerId(result.question);
+          // The answer holds no capabilities, so the caller may skip Finish.
+          ret.setNoFinishNeeded(mode == PeerMode::NO_FINISH);
+          ret.initResults().getContent().initAs<Node::NextResults>().setValue(result.value);
         });
       }
     }
@@ -187,7 +240,7 @@ void runReverseReturns(const Scenario& scenario) {
 
 // A successful first read establishes the connection. Close it only once
 // every read in the second batch has reached us and is still unanswered.
-void runDisconnect(const Scenario& scenario) {
+void runDisconnect(const Scenario& scenario, bool abort) {
   std::optional<uint32_t> bootstrap;
   std::vector<uint32_t> held;
   unsigned batch = 0;
@@ -224,7 +277,78 @@ void runDisconnect(const Scenario& scenario) {
   }
   KJ_REQUIRE(successfulReads == 1 && held.size() >= 2 && probes > 0,
              "expected a successful read, outstanding reads, and a post-disconnect read");
+  if (abort) {
+    std::cerr << "Sending Abort with " << held.size() << " reads outstanding\n";
+    sendMessage([](Message::Builder message) {
+      auto error = message.initAbort();
+      error.setType(capnp::rpc::Exception::Type::FAILED);
+      error.setReason("scripted abort");
+    });
+  }
   // Returning from main closes the socket without sending any Return for held reads.
+}
+
+// Two invoke calls carry the same caller-hosted Node. The first Return releases
+// its parameter reference implicitly. The second reference must stay usable
+// until its explicit Release.
+void runCallbackAliases() {
+  std::optional<uint32_t> bootstrap;
+  struct Invoke { uint32_t question; uint32_t callback; };
+  std::vector<Invoke> invokes;
+  for (unsigned i = 0; i < 2; ++i) {
+    auto incoming = receiveCall(bootstrap);
+    auto call = incoming->getRoot<Message>().getCall();
+    checkTarget(call.getTarget(), *bootstrap, true);
+    KJ_REQUIRE(call.getMethodId() == 4, "expected invoke");
+    auto cap = KJ_REQUIRE_NONNULL(capField(call.getParams(), 0), "missing callback");
+    KJ_REQUIRE(cap.isSenderHosted() || cap.isSenderPromise(), "expected a caller-hosted callback");
+    invokes.push_back({call.getQuestionId(),
+                       cap.isSenderHosted() ? cap.getSenderHosted() : cap.getSenderPromise()});
+  }
+  std::cerr << "Callback exports " << invokes[0].callback << " and " << invokes[1].callback << '\n';
+  auto callback = [](uint32_t exportId, uint32_t expected) {
+    sendMessage([&](Message::Builder msg) {
+      auto call = msg.initCall();
+      call.setQuestionId(0);
+      call.initTarget().setImportedCap(exportId);
+      call.setInterfaceId(capnp::typeId<Node>());
+      call.setMethodId(2);
+      call.initParams().getContent().initAs<Node::NextParams>();
+    });
+    for (;;) {
+      capnp::StreamFdMessageReader incoming(STDIN_FILENO);
+      auto message = incoming.getRoot<Message>();
+      if (message.isFinish() || message.isRelease() || message.isResolve()) continue;
+      KJ_REQUIRE(message.isReturn(), "expected Return", static_cast<unsigned>(message.which()));
+      auto ret = message.getReturn();
+      KJ_REQUIRE(ret.getAnswerId() == 0 && ret.isResults(), "callback failed", exportId, expected);
+      auto value = ret.getResults().getContent().getAs<Node::NextResults>().getValue();
+      KJ_REQUIRE(value == expected, "wrong callback counter", value, expected);
+      break;
+    }
+    finish(0);
+  };
+  callback(invokes[0].callback, 40);
+  callback(invokes[1].callback, 41);
+  for (unsigned i = 0; i < 2; ++i) {
+    sendMessage([&](Message::Builder message) {
+      auto ret = message.initReturn();
+      ret.setAnswerId(invokes[i].question);
+      ret.setReleaseParamCaps(i == 0);
+      ret.initResults().getContent().initAs<Node::InvokeResults>().setValue(40 + i);
+    });
+  }
+  for (unsigned round = 0; round < 2; ++round) {
+    auto incoming = receiveCall(bootstrap);
+    auto call = incoming->getRoot<Message>().getCall();
+    checkTarget(call.getTarget(), *bootstrap, true);
+    KJ_REQUIRE(call.getMethodId() == 1, "expected a root read");
+    if (round == 0) callback(invokes[1].callback, 42);
+    else release(invokes[1].callback, 1);
+    sendResults(call.getQuestionId(), [](Payload::Builder p) {
+      p.getContent().initAs<Node::ReadResults>();
+    });
+  }
 }
 
 // begin returns a promise and a separate reference to its eventual destination.
@@ -337,14 +461,6 @@ void receiveReturn(Check check) {
   }
 }
 
-void finish(uint32_t id, bool releaseResultCaps = true) {
-  sendMessage([=](Message::Builder message) {
-    auto fin = message.initFinish();
-    fin.setQuestionId(id);
-    fin.setReleaseResultCaps(releaseResultCaps);
-  });
-}
-
 void runQuestionReuse(const Scenario& scenario) {
   // Keep bootstrap question 0 alive. Every round assigns question 1 to a
   // different branch and pipelines question 2 onto the new branch's child.
@@ -404,14 +520,6 @@ void runQuestionReuse(const Scenario& scenario) {
     finish(1);
   }
   finish(0);
-}
-
-void release(uint32_t id, uint32_t count) {
-  sendMessage([=](Message::Builder msg) {
-    auto release = msg.initRelease();
-    release.setId(id);
-    release.setReferenceCount(count);
-  });
 }
 
 void runReleaseAliases(const Scenario& scenario) {
@@ -646,12 +754,6 @@ void runFinishCrossing() {
   KJ_REQUIRE(completed, "disconnected before accounting for discarded result");
 }
 
-void shutdownWrites() {
-  if (shutdown(STDOUT_FILENO, SHUT_WR) < 0) {
-    throw std::system_error(errno, std::generic_category(), "shutdown");
-  }
-}
-
 void waitForDisconnect() {
   // Keep the transport alive until the adapter has consumed and checked its replies.
   char buffer[1024];
@@ -705,11 +807,21 @@ int main(int argc, char** argv) {
         waitForDisconnect();
         break;
       case PeerMode::REVERSE_RETURNS:
+      case PeerMode::NO_FINISH:
+      case PeerMode::EXCEPTION_TYPES:
         runReverseReturns(scenario);
         waitForDisconnect();
         break;
       case PeerMode::DISCONNECT:
-        runDisconnect(scenario);
+      case PeerMode::ABORT:
+        runDisconnect(scenario, scenario.peer == PeerMode::ABORT);
+        break;
+      case PeerMode::CALLBACK_ALIASES:
+        runCallbackAliases();
+        waitForDisconnect();
+        break;
+      default:
+        runWireCallee(scenario.peer);
         break;
       case PeerMode::RELEASE_ALIASES:
         runReleaseAliases(scenario);

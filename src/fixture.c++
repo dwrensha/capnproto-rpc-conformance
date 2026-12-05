@@ -162,6 +162,23 @@ Scenario loadScenario(const char* path) {
   else if (line == "caller tribble-resolve") scenario.peer = PeerMode::TRIBBLE_RESOLVE;
   else if (line == "caller tribble") scenario.peer = PeerMode::TRIBBLE;
   else if (line == "caller redirect") scenario.peer = PeerMode::REDIRECT;
+  else if (line == "callee concurrent-calls") scenario.peer = PeerMode::CONCURRENT_CALLS;
+  else if (line == "caller no-finish") scenario.peer = PeerMode::NO_FINISH;
+  else if (line == "caller exception-types") scenario.peer = PeerMode::EXCEPTION_TYPES;
+  else if (line == "caller abort") scenario.peer = PeerMode::ABORT;
+  else if (line == "caller callback-aliases") scenario.peer = PeerMode::CALLBACK_ALIASES;
+  else if (line == "callee unknown-interface") scenario.peer = PeerMode::UNKNOWN_INTERFACE;
+  else if (line == "callee unimplemented-message") scenario.peer = PeerMode::UNIMPLEMENTED_MESSAGE;
+  else if (line == "callee cap-descriptors") scenario.peer = PeerMode::CAP_DESCRIPTORS;
+  else if (line == "callee encoding") scenario.peer = PeerMode::ENCODING;
+  else if (line == "callee release-params") scenario.peer = PeerMode::RELEASE_PARAMS;
+  else if (line == "callee cancel-callback") scenario.peer = PeerMode::CANCEL_CALLBACK;
+  else if (line == "callee disconnect-callback") scenario.peer = PeerMode::DISCONNECT_CALLBACK;
+  else if (line == "callee disembargo") scenario.peer = PeerMode::DISEMBARGO;
+  else if (line == "callee resolve-export") scenario.peer = PeerMode::RESOLVE_EXPORT;
+  else if (line == "callee release-promise") scenario.peer = PeerMode::RELEASE_PROMISE;
+  else if (line == "callee redirect") scenario.peer = PeerMode::TAKE_FROM_OTHER;
+  else if (line == "callee redirect-exception") scenario.peer = PeerMode::REDIRECT_EXCEPTION;
   else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
   while (std::getline(input, line)) {

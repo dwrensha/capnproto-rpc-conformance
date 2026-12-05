@@ -29,4 +29,10 @@ void checkTarget(MessageTarget::Reader target, uint32_t parent, bool root);
 kj::Own<capnp::StreamFdMessageReader> receiveCall(std::optional<uint32_t>& bootstrap);
 // begin returns pending promise export 1 and destination export 3.
 uint32_t receiveBegin(std::optional<uint32_t>& bootstrap);
+// Descriptor selected by the capability in the given pointer field of the
+// payload's content struct, or nothing when that field is null.
+kj::Maybe<capnp::rpc::CapDescriptor::Reader> capField(Payload::Reader payload, unsigned field);
+void finish(uint32_t question, bool releaseResultCaps = true);
+void release(uint32_t id, uint32_t count);
+void shutdownWrites();
 }  // namespace wire
