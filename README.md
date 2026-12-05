@@ -29,7 +29,7 @@ adapters/go/generate.sh
 build/rpc-conformance --adapter build/go-adapter
 ```
 
-Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 passes all 26 cases in suite version 0.7. Rust capnp-rpc 0.28.2 passes 25/26 and Go v3.1.0-alpha.2 passes 22/26. Both deliver the two calls out of order in `caller-tribble-resolve`. Go also fails three earlier cases. The Go caller reports an unhandled redirected return in `caller-loopback-order` and `caller-redirected-result`. In `caller-tribble-receiver-hosted`, the later call overtakes the earlier one.
+Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 passes all 26 cases in suite version 0.7. Rust capnp-rpc 0.28.3 also passes all 26 and Go v3.1.0-alpha.2 passes 22/26. Go delivers the two calls out of order in `caller-tribble-resolve`, as Rust did before 0.28.3. Go also fails three earlier cases. The Go caller reports an unhandled redirected return in `caller-loopback-order` and `caller-redirected-result`. In `caller-tribble-receiver-hosted`, the later call overtakes the earlier one.
 
 ## Add an implementation or case
 
