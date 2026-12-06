@@ -29,7 +29,7 @@ adapters/go/generate.sh
 build/rpc-conformance --adapter build/go-adapter
 ```
 
-Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 passes all 43 cases in suite version 0.8. Rust capnp-rpc 0.28.3 passes 42/43 and Go v3.1.0-alpha.2 passes 37/43. Rust sends no Return for a call canceled by Finish in `callee-cancel-callback`. Go delivers the two calls out of order in `caller-tribble-resolve` and `caller-tribble-receiver-hosted`. It does not support redirected results in `caller-loopback-order`, `caller-redirected-result`, `callee-redirected-result`, and `callee-redirect-exception`.
+Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 passes all 43 cases in suite version 0.8. Rust capnp-rpc 0.28.4 also passes all 43, and Go v3.1.0-alpha.2 passes 37/43. Go delivers the two calls out of order in `caller-tribble-resolve` and `caller-tribble-receiver-hosted`. It does not support redirected results in `caller-loopback-order`, `caller-redirected-result`, `callee-redirected-result`, and `callee-redirect-exception`.
 
 ## Add an implementation or case
 

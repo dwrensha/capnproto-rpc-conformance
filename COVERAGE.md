@@ -69,7 +69,8 @@ The normative wire definitions for these cases include Bootstrap, Call.target, C
 | C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 26/26 | 43/43 | Passed |
 | Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Untested | Untested | Timed out |
 | Rust capnp-rpc 0.28.2 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 25/26 | Untested | Passed |
-| Rust capnp-rpc 0.28.3 (pinned) | Untested | Untested | Untested | Untested | Untested | 26/26 | 42/43 | Passed |
+| Rust capnp-rpc 0.28.3 | Untested | Untested | Untested | Untested | Untested | 26/26 | 42/43 | Passed |
+| Rust capnp-rpc 0.28.4 (pinned) | Untested | Untested | Untested | Untested | Untested | Untested | 43/43 | Passed |
 | Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | 22/26 | 37/43 | Failed |
 
 Go v3.1.0-alpha.2 reports an unhandled `takeFromOtherQuestion` return from the C++ peer in both caller-loopback-order and caller-redirected-result. The standalone case times out on Rust 0.28.1 and passes on 0.28.2.
@@ -82,7 +83,7 @@ On Rust 0.28.1, the gate opened and C++ forwarded the early calls back to Rust w
 
 Rust 0.28.2 drives the redirected call to completion and sends `resultsSentElsewhere` when the result is claimed or discarded. The existing case passes with the released crate. [Rust release changelog](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/CHANGELOG.md)
 
-In callee-cancel-callback, Rust 0.28.3 cancels the invoke when Finish arrives. It sends Finish for its callback question and Release for the callback, and never sends a Return for the invoke. The Finish definition allows a `canceled` Return or a normal Return after completion. A C++ caller keeps a finished question in its table until the Return arrives, so the missing Return leaves that question ID reserved for the life of the connection. C++ 1.1.0 sends `canceled` once the callback returns. Go v3.1.0-alpha.2 sends an exception Return after canceling its callback question.
+In callee-cancel-callback, Rust 0.28.3 cancels the invoke when Finish arrives. It sends Finish for its callback question and Release for the callback, and never sends a Return for the invoke. The Finish definition allows a `canceled` Return or a normal Return after completion. A C++ caller keeps a finished question in its table until the Return arrives, so the missing Return leaves that question ID reserved for the life of the connection. C++ 1.1.0 sends `canceled` once the callback returns. Go v3.1.0-alpha.2 sends an exception Return after canceling its callback question. Rust 0.28.4 sends the Return and passes the case in 20 repeated runs.
 
 In callee-redirected-result and callee-redirect-exception, Go v3.1.0-alpha.2 answers the peer’s Call with `sendResultsTo.yourself` with `unimplemented`. This is the callee-side counterpart of its failures in caller-loopback-order and caller-redirected-result.
 
