@@ -21,9 +21,12 @@ def stop(process):
     process.wait()
 
 
-def launch(stack, command, endpoint, log):
+def launch(stack, command, endpoint, log, back=None):
+    # A proxy case adds a second connection, which both processes see as fd 3.
+    extra = {} if back is None else {"pass_fds": (3,),
+                                     "preexec_fn": lambda: os.dup2(back.fileno(), 3)}
     process = subprocess.Popen(command, stdin=endpoint, stdout=endpoint, stderr=log,
-                               start_new_session=True)
+                               start_new_session=True, **extra)
     stack.callback(stop, process)
     return process
 
@@ -31,15 +34,17 @@ def launch(stack, command, endpoint, log):
 def run_case(path, adapter, peer, timeout):
     with path.open() as source:
         role = source.readline().split()[0]
-    command = [adapter, "client", str(path)] if role == "caller" else [adapter, "server"]
+    command = [adapter, "client", str(path)] if role == "caller" else [adapter, role.replace("callee", "server")]
     result = {"id": path.stem, "role": role, "status": "fail"}
     with tempfile.TemporaryFile() as adapter_log, tempfile.TemporaryFile() as peer_log:
         try:
             with ExitStack() as children:
-                left, right = socket.socketpair()
-                with left, right:
-                    target = launch(children, command, left, adapter_log)
-                    oracle = launch(children, [str(peer), str(path)], right, peer_log)
+                with ExitStack() as sockets:
+                    left, right = map(sockets.enter_context, socket.socketpair())
+                    back = (list(map(sockets.enter_context, socket.socketpair()))
+                            if role == "proxy" else [None, None])
+                    target = launch(children, command, left, adapter_log, back[0])
+                    oracle = launch(children, [str(peer), str(path)], right, peer_log, back[1])
                 deadline = time.monotonic() + timeout
                 while True:
                     statuses = [target.poll(), oracle.poll()]
@@ -92,13 +97,13 @@ def main():
                for name in dict.fromkeys(args.case or cases)]
     passed = sum(r["status"] == "pass" for r in results)
     roles = {}
-    for role in ("caller", "callee"):
+    for role in ("caller", "callee", "proxy"):
         selected = [r for r in results if r["role"] == role]
         if selected:
             roles[role] = {"passed": sum(r["status"] == "pass" for r in selected),
                            "selected": len(selected)}
     if args.json:
-        print(json.dumps({"suite": "0.8", "passed": passed, "total": len(results),
+        print(json.dumps({"suite": "0.9", "passed": passed, "total": len(results),
                           "available": len(cases), "roles": roles, "cases": results}, indent=2))
     else:
         for result in results:

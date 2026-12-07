@@ -15,7 +15,7 @@ enum class PeerMode { CLIENT, GATED_CHAIN, LOOPBACK, REVERSE_RETURNS, REUSE_QUES
   ABORT, CALLBACK_ALIASES, UNKNOWN_INTERFACE, UNIMPLEMENTED_MESSAGE, CAP_DESCRIPTORS, ENCODING,
   RELEASE_PARAMS, CANCEL_CALLBACK, DISCONNECT_CALLBACK, DISEMBARGO, RESOLVE_EXPORT, RELEASE_PROMISE,
   TAKE_FROM_OTHER, REDIRECT_EXCEPTION,
-  CONCURRENT_CALLS, NO_FINISH, EXCEPTION_TYPES };
+  CONCURRENT_CALLS, NO_FINISH, EXCEPTION_TYPES, PROXY_DISEMBARGO, PROXY_DISEMBARGO_PROMISE };
 struct Scenario {
   PeerMode peer;
   std::vector<Step> steps;
@@ -27,5 +27,8 @@ void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScop
 void runServer(kj::AsyncIoStream& stream, kj::WaitScope& wait);
 void runTribbleServer(PeerMode mode);
 void runWireCallee(PeerMode mode);
+void runWireProxy(PeerMode mode);
+// Serve the bootstrap capability of the back connection on the front one.
+void runProxy(kj::AsyncIoStream& front, kj::AsyncIoStream& back, kj::WaitScope& wait);
 void runRedirectServer(kj::AsyncIoStream& stream, kj::WaitScope& wait);
 void runLoopbackServer(kj::AsyncIoStream& stream, kj::WaitScope& wait);

@@ -179,6 +179,8 @@ Scenario loadScenario(const char* path) {
   else if (line == "callee release-promise") scenario.peer = PeerMode::RELEASE_PROMISE;
   else if (line == "callee redirect") scenario.peer = PeerMode::TAKE_FROM_OTHER;
   else if (line == "callee redirect-exception") scenario.peer = PeerMode::REDIRECT_EXCEPTION;
+  else if (line == "proxy disembargo") scenario.peer = PeerMode::PROXY_DISEMBARGO;
+  else if (line == "proxy disembargo-promise") scenario.peer = PeerMode::PROXY_DISEMBARGO_PROMISE;
   else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
   while (std::getline(input, line)) {
@@ -347,4 +349,10 @@ void runClient(const Scenario& scenario, kj::AsyncIoStream& stream, kj::WaitScop
 void runServer(kj::AsyncIoStream& stream, kj::WaitScope& wait) {
   capnp::TwoPartyServer server(makeNode(0));
   server.accept(stream).wait(wait);
+}
+
+void runProxy(kj::AsyncIoStream& front, kj::AsyncIoStream& back, kj::WaitScope& wait) {
+  capnp::TwoPartyClient client(back);
+  capnp::TwoPartyServer server(client.bootstrap());
+  server.accept(front).wait(wait);
 }

@@ -1,10 +1,11 @@
-# Adapter contract, version 0.8
+# Adapter contract, version 0.9
 
 ## Process and transport
 
 The runner starts a new adapter process per case. File descriptors 0 and 1 refer to the same connected, full-duplex Unix stream socket. Read from stdin and write to stdout using ordinary unpacked Cap’n Proto stream framing and the two-party RPC protocol. An adapter may wrap fd 0 as a duplex socket. Stderr is available for diagnostics.
 
 * `ADAPTER server` takes the two-party server side and exports a fresh root Node as bootstrap. Repeated bootstrap requests on that connection return references to the same root. Serve until peer disconnect, then exit successfully.
+* `ADAPTER proxy` has a second connected Unix stream socket, the back connection, as file descriptor 3. Take the client side there and obtain its bootstrap capability. Take the server side on fd 0 and export a bootstrap capability on which every `read` and `echo` call goes on to the back bootstrap and returns its result. The RPC system’s own forwarding of an imported capability is sufficient. A call pipelined on the result of a forwarded echo should go on to the back without waiting for that echo to return, where the implementation offers a way to do so, such as a tail call or an early pipeline. Serve until the peer disconnects fd 0, then exit successfully.
 * `ADAPTER client CASE_PATH` takes the two-party client side, bootstraps a Node, interprets the named UTF-8 case file, checks every result, and exits. Exit zero on success and nonzero on an unexpected value, exception, or transport failure.
 
 The harness records success only after both processes exit successfully. A timeout reports the last available diagnostics. Each test gets its own process pair so that one failed connection cannot affect subsequent cases.
@@ -24,7 +25,7 @@ Each Node carries an immutable UInt32 value and a mutable UInt32 counter initial
 
 ## Case instructions
 
-The first word of the header names the adapter role, either `caller` or `callee`. A second word selects a peer schedule. Caller adapters interpret the instructions the same way for all schedules. Each subsequent line is one instruction with decimal unsigned integer operands or a named resolution stage. Slot 0 holds the bootstrap capability.
+The first word of the header names the adapter role, `caller`, `callee`, or `proxy`. A second word selects a peer schedule. A proxy file consists of the header alone. Caller adapters interpret the instructions the same way for all schedules. Each subsequent line is one instruction with decimal unsigned integer operands or a named resolution stage. Slot 0 holds the bootstrap capability.
 
 | Instruction | Action |
 | --- | --- |
@@ -109,6 +110,10 @@ For `callee resolve-export`, the peer calls begin, finishes it with `releaseResu
 For `callee release-promise`, the peer sends the fulfilling advance followed at once by Release of the pending export. The Release crosses any Resolve the adapter sends. The peer releases the capability in such a Resolve. Two next calls on the destination return 40 and 41 and a root read returns 0.
 
 For `callee redirect`, the peer sends invoke with the callback and waits for the adapter’s next on it. It then sends a root next with `sendResultsTo.yourself` and answers the callback with `takeFromOtherQuestion` naming that call. The invoke must return the root counter 0, the redirected call must return `resultsSentElsewhere`, and a later root next returns 1. For `callee redirect-exception`, the redirected call names method ordinal 65535. The invoke must fail. The redirected call returns `resultsSentElsewhere` or the exception, and a later root next returns 0.
+
+For `proxy disembargo`, the peer is the client Alice on the front connection and the server Carol on the back. Alice sends echo with her callback, a next pipelined on the echo result, and a root read. Carol answers root reads at once. When the read returns, Carol answers the forwarded echo with `receiverHosted` naming the proxy’s own export of the callback and keeps `releaseParamCaps` false. She holds any next that the proxy pipelined on the forwarded echo. A proxy that queues the pipelined call until echo returns is also accepted, and Carol then holds nothing. If the echo Return on the front names the callback as `receiverHosted`, Alice sends a second pipelined next, then Disembargo with `senderLoopback` targeting the echo’s promised result, then a root read. That read must return 0. A proxy that shortens its own path has by then sent Carol a `senderLoopback` Disembargo, which she has not yet reflected, so Alice’s Disembargo targets a capability that is still under the proxy’s embargo. The proxy must keep the connection open and wait. No callback call may reach Alice while Carol holds the early next. Carol then sends each held next to the reflected export and reflects the proxy’s Disembargo. The two pipelined calls must reach the callback before the proxy sends Alice `receiverLoopback` with her ID, targeting export 7. They receive 40 and 41 in issue order, directly or with `takeFromOtherQuestion`. A final root read returns 0. A proxy whose echo Return carries its own export receives no Disembargo from Alice.
+
+For `proxy disembargo-promise`, the schedule is the same, and Alice describes her callback as `senderPromise` 7. She never sends Resolve for it. The proxy’s embargoed capability then resolves to an import that stays a promise. The proxy must reflect Alice’s Disembargo once its own embargo lifts, without waiting for that promise to settle.
 
 ## Results
 

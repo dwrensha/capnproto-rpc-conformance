@@ -4,7 +4,7 @@ use futures::future::LocalBoxFuture;
 use futures::{AsyncReadExt, FutureExt, TryFutureExt};
 use std::cell::{Cell, RefCell};
 use std::error::Error;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use tokio_util::compat::TokioAsyncReadCompatExt;
@@ -165,6 +165,40 @@ impl node::Server for Node {
             .promise
             .await?;
         results.get().set_value(reply.get()?.get_value());
+        Ok(())
+    }
+}
+
+/// Root of the proxy role. Each call goes on to the back connection's bootstrap.
+struct Proxy {
+    back: node::Client,
+}
+
+impl node::Server for Proxy {
+    async fn read(
+        self: Rc<Self>,
+        _: node::ReadParams,
+        mut results: node::ReadResults,
+    ) -> capnp::Result<()> {
+        let reply = self.back.read_request().send().promise.await?;
+        results.get().set_value(reply.get()?.get_value());
+        Ok(())
+    }
+
+    async fn echo(
+        self: Rc<Self>,
+        params: node::EchoParams,
+        mut results: node::EchoResults,
+    ) -> capnp::Result<()> {
+        let mut request = self.back.echo_request();
+        request.get().set_node(params.get()?.get_node()?);
+        let call = request.send();
+        // Calls pipelined on this answer travel on without waiting for the back.
+        results.get().set_node(call.pipeline.get_node());
+        results.set_pipeline()?;
+        results
+            .get()
+            .set_node(call.promise.await?.get()?.get_node()?);
         Ok(())
     }
 }
@@ -367,25 +401,50 @@ async fn run_batch(slots: &mut Vec<Slot>, actions: &[&str]) -> Result<(), Box<dy
     Ok(())
 }
 
-async fn run() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let side = match args.as_slice() {
-        [role] if role == "server" => Side::Server,
-        [role, _] if role == "client" => Side::Client,
-        _ => return Err("usage: rust-adapter server | client CASE".into()),
-    };
-    let stream = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+type Network =
+    twoparty::VatNetwork<futures::io::ReadHalf<tokio_util::compat::Compat<tokio::net::UnixStream>>>;
+
+fn connect(fd: BorrowedFd, side: Side) -> Result<Box<Network>, Box<dyn Error>> {
+    let stream = UnixStream::from(fd.try_clone_to_owned()?);
     stream.set_nonblocking(true)?;
     let (reader, writer) = tokio::net::UnixStream::from_std(stream)?.compat().split();
-    let network = twoparty::VatNetwork::new(reader, writer, side, Default::default());
-    if side == Side::Server {
-        let root: node::Client = make_node(0);
-        RpcSystem::new(Box::new(network), Some(root.client)).await?;
-    } else {
-        let mut rpc = RpcSystem::new(Box::new(network), None);
-        let root = rpc.bootstrap(Side::Server);
-        tokio::task::spawn_local(rpc);
-        run_client(root, &args[1]).await?;
+    Ok(Box::new(twoparty::VatNetwork::new(
+        reader,
+        writer,
+        side,
+        Default::default(),
+    )))
+}
+
+async fn run() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let stdin = std::io::stdin();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["server"] => {
+            let root: node::Client = make_node(0);
+            RpcSystem::new(connect(stdin.as_fd(), Side::Server)?, Some(root.client)).await?;
+        }
+        ["proxy"] => {
+            // The runner provides the back connection as fd 3.
+            let back = unsafe { BorrowedFd::borrow_raw(3) };
+            let mut rpc = RpcSystem::new(connect(back, Side::Client)?, None);
+            let back = rpc.bootstrap(Side::Server);
+            tokio::task::spawn_local(rpc);
+            let root: node::Client = capnp_rpc::new_client(Proxy { back });
+            RpcSystem::new(connect(stdin.as_fd(), Side::Server)?, Some(root.client)).await?;
+        }
+        ["client", path] => {
+            let mut rpc = RpcSystem::new(connect(stdin.as_fd(), Side::Client)?, None);
+            let root = rpc.bootstrap(Side::Server);
+            tokio::task::spawn_local(rpc);
+            run_client(root, path).await?;
+        }
+        _ => return Err("usage: rust-adapter server | proxy | client CASE".into()),
     }
     Ok(())
 }

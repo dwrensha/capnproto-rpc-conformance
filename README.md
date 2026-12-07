@@ -1,6 +1,6 @@
 # Cap’n Proto RPC conformance
 
-Run a Cap’n Proto RPC implementation against an independent peer, as both caller and callee. Each case gets a fresh two-party connection and a deadline. The C++ peer exercises the application interface or drives the wire protocol directly. A small Python executable starts the processes and reports their verdicts.
+Run a Cap’n Proto RPC implementation against an independent peer, as caller, as callee, and as a proxy between two connections. Each case gets fresh two-party connections and a deadline. The C++ peer exercises the application interface or drives the wire protocol directly. A small Python executable starts the processes and reports their verdicts.
 
 ## Run the suite
 
@@ -29,8 +29,8 @@ adapters/go/generate.sh
 build/rpc-conformance --adapter build/go-adapter
 ```
 
-Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 passes all 43 cases in suite version 0.8. Rust capnp-rpc 0.28.4 also passes all 43, and Go v3.1.0-alpha.2 passes 37/43. Go delivers the two calls out of order in `caller-tribble-resolve` and `caller-tribble-receiver-hosted`. It does not support redirected results in `caller-loopback-order`, `caller-redirected-result`, `callee-redirected-result`, and `callee-redirect-exception`.
+Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SECONDS` to adjust the per-case deadline. The exit status is zero when every selected case passes. JSON includes the suite version, available and selected counts, role totals, per-case status, and diagnostics on failure. C++ 1.1.0 passes all 45 cases in suite version 0.9. Rust capnp-rpc 0.28.4 also passes all 45. Go v3.1.0-alpha.2 passes 37 of the 43 caller and callee cases, and its proxy mode has not been built or run. Go delivers the two calls out of order in `caller-tribble-resolve` and `caller-tribble-receiver-hosted`. It does not support redirected results in `caller-loopback-order`, `caller-redirected-result`, `callee-redirected-result`, and `callee-redirect-exception`.
 
 ## Add an implementation or case
 
-An adapter needs the Node interface and a small caller that interprets case files. Existing adapters can run new combinations of those operations. The adapter contract defines the transport, case instructions, and observables. The coverage ledger records what is exercised, what remains open, and the source of each regression candidate. [Adapter contract](SPEC.md) · [Application schema](schema/conformance.capnp) · [Coverage ledger](COVERAGE.md)
+An adapter needs the Node interface, a small caller that interprets case files, and a proxy mode that forwards calls to a second connection. Existing adapters can run new combinations of those operations. The adapter contract defines the transport, case instructions, and observables. The coverage ledger records what is exercised, what remains open, and the source of each regression candidate. [Adapter contract](SPEC.md) · [Application schema](schema/conformance.capnp) · [Coverage ledger](COVERAGE.md)

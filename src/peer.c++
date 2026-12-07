@@ -816,6 +816,10 @@ int main(int argc, char** argv) {
       case PeerMode::ABORT:
         runDisconnect(scenario, scenario.peer == PeerMode::ABORT);
         break;
+      case PeerMode::PROXY_DISEMBARGO:
+      case PeerMode::PROXY_DISEMBARGO_PROMISE:
+        runWireProxy(scenario.peer);
+        break;
       case PeerMode::CALLBACK_ALIASES:
         runCallbackAliases();
         waitForDisconnect();
