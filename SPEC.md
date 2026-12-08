@@ -1,4 +1,4 @@
-# Adapter contract, version 0.9
+# Adapter contract, version 0.10
 
 ## Process and transport
 
@@ -114,6 +114,8 @@ For `callee redirect`, the peer sends invoke with the callback and waits for the
 For `proxy disembargo`, the peer is the client Alice on the front connection and the server Carol on the back. Alice sends echo with her callback, a next pipelined on the echo result, and a root read. Carol answers root reads at once. When the read returns, Carol answers the forwarded echo with `receiverHosted` naming the proxy’s own export of the callback and keeps `releaseParamCaps` false. She holds any next that the proxy pipelined on the forwarded echo. A proxy that queues the pipelined call until echo returns is also accepted, and Carol then holds nothing. If the echo Return on the front names the callback as `receiverHosted`, Alice sends a second pipelined next, then Disembargo with `senderLoopback` targeting the echo’s promised result, then a root read. That read must return 0. A proxy that shortens its own path has by then sent Carol a `senderLoopback` Disembargo, which she has not yet reflected, so Alice’s Disembargo targets a capability that is still under the proxy’s embargo. The proxy must keep the connection open and wait. No callback call may reach Alice while Carol holds the early next. Carol then sends each held next to the reflected export and reflects the proxy’s Disembargo. The two pipelined calls must reach the callback before the proxy sends Alice `receiverLoopback` with her ID, targeting export 7. They receive 40 and 41 in issue order, directly or with `takeFromOtherQuestion`. A final root read returns 0. A proxy whose echo Return carries its own export receives no Disembargo from Alice.
 
 For `proxy disembargo-promise`, the schedule is the same, and Alice describes her callback as `senderPromise` 7. She never sends Resolve for it. The proxy’s embargoed capability then resolves to an import that stays a promise. The proxy must reflect Alice’s Disembargo once its own embargo lifts, without waiting for that promise to settle.
+
+For `proxy disembargo-finish`, the schedule is that of `proxy disembargo`, and Alice sends Finish for the echo question with `releaseResultCaps = false` directly after her Disembargo and before the marker read. The proxy received both pipelined calls and the Disembargo while that question was open, so retiring the answer must not drop them. The proxy’s own embargo is still pending when Finish arrives. All later requirements are unchanged. A proxy whose echo Return carries its own export receives the Finish at the same point, after the second pipelined next.
 
 ## Results
 

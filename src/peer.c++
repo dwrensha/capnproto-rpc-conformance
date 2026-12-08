@@ -818,6 +818,7 @@ int main(int argc, char** argv) {
         break;
       case PeerMode::PROXY_DISEMBARGO:
       case PeerMode::PROXY_DISEMBARGO_PROMISE:
+      case PeerMode::PROXY_DISEMBARGO_FINISH:
         runWireProxy(scenario.peer);
         break;
       case PeerMode::CALLBACK_ALIASES:

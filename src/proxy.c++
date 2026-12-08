@@ -58,8 +58,12 @@ void sendValue(int fd, uint32_t question, uint32_t value) {
   });
 }
 
-void sendFinish(int fd, uint32_t question) {
-  send(fd, [&](Message::Builder m) { m.initFinish().setQuestionId(question); });
+void sendFinish(int fd, uint32_t question, bool releaseResultCaps = true) {
+  send(fd, [&](Message::Builder m) {
+    auto fin = m.initFinish();
+    fin.setQuestionId(question);
+    fin.setReleaseResultCaps(releaseResultCaps);
+  });
 }
 
 // True when the target is the given answer, followed by `fields` pointer-field steps.
@@ -120,7 +124,9 @@ bool atEof(int fd) {
 class TwoHopDisembargo {
 public:
   // With `promise`, Alice exports the callback as a promise that she never resolves.
-  explicit TwoHopDisembargo(bool promise): promise(promise) {}
+  // With `finishEarly`, she finishes the echo while the calls and the Disembargo
+  // that she addressed to its result are still on their way to the callback.
+  TwoHopDisembargo(bool promise, bool finishEarly): promise(promise), finishEarly(finishEarly) {}
 
   void run() {
     send(FRONT, [](Message::Builder m) { m.initBootstrap().setQuestionId(BOOTSTRAP); });
@@ -128,11 +134,7 @@ public:
     KJ_REQUIRE(bootstrap.getContent().isCapability() && bootstrap.getCapTable().size() > 0,
                "null bootstrap");
     auto root = exportId(bootstrap.getCapTable()[0]);
-    send(FRONT, [](Message::Builder m) {
-      auto fin = m.initFinish();
-      fin.setQuestionId(BOOTSTRAP);
-      fin.setReleaseResultCaps(false);
-    });
+    sendFinish(FRONT, BOOTSTRAP, false);
 
     sendCall(FRONT, ECHO_Q, ECHO, [&](Call::Builder call) {
       toCap(call, root);
@@ -182,6 +184,9 @@ public:
       });
       embargoSent = true;
     }
+    // Everything addressed to the echo result is on the wire. Retiring the answer
+    // must not drop any of it. Alice keeps the capability from the Return.
+    if (finishEarly) sendFinish(FRONT, ECHO_Q, false);
     // The proxy handles this read after the Disembargo. Its answer shows that
     // the connection survived and that nothing overtook the held call.
     sendCall(FRONT, MARKER_Q, READ, [&](Call::Builder c) { toCap(c, root); });
@@ -202,7 +207,8 @@ public:
 
     sendCall(FRONT, FINAL_Q, READ, [&](Call::Builder c) { toCap(c, root); });
     KJ_REQUIRE(valueOf(FINAL_Q) == 0, "wrong final read");
-    for (auto question: {ECHO_Q, EARLY_Q, SYNC_Q, LATE_Q, MARKER_Q, FINAL_Q}) {
+    if (!finishEarly) sendFinish(FRONT, ECHO_Q);
+    for (auto question: {EARLY_Q, SYNC_Q, LATE_Q, MARKER_Q, FINAL_Q}) {
       sendFinish(FRONT, question);
     }
     closing = true;
@@ -388,12 +394,13 @@ private:
   unsigned callbacks = 0;
   bool embargoSent = false, embargoEchoed = false, released = false, proxyEmbargoReflected = false;
   bool closing = false, frontClosed = false, backClosed = false;
-  const bool promise;
+  const bool promise, finishEarly;
 };
 }  // namespace
 
 void runWireProxy(PeerMode mode) {
-  KJ_REQUIRE(mode == PeerMode::PROXY_DISEMBARGO || mode == PeerMode::PROXY_DISEMBARGO_PROMISE,
-             "not a proxy schedule");
-  TwoHopDisembargo(mode == PeerMode::PROXY_DISEMBARGO_PROMISE).run();
+  KJ_REQUIRE(mode == PeerMode::PROXY_DISEMBARGO || mode == PeerMode::PROXY_DISEMBARGO_PROMISE ||
+             mode == PeerMode::PROXY_DISEMBARGO_FINISH, "not a proxy schedule");
+  TwoHopDisembargo(mode == PeerMode::PROXY_DISEMBARGO_PROMISE,
+                   mode == PeerMode::PROXY_DISEMBARGO_FINISH).run();
 }

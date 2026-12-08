@@ -181,6 +181,7 @@ Scenario loadScenario(const char* path) {
   else if (line == "callee redirect-exception") scenario.peer = PeerMode::REDIRECT_EXCEPTION;
   else if (line == "proxy disembargo") scenario.peer = PeerMode::PROXY_DISEMBARGO;
   else if (line == "proxy disembargo-promise") scenario.peer = PeerMode::PROXY_DISEMBARGO_PROMISE;
+  else if (line == "proxy disembargo-finish") scenario.peer = PeerMode::PROXY_DISEMBARGO_FINISH;
   else throw std::runtime_error("unknown case header in " + std::string(path));
   size_t slots = 1;
   while (std::getline(input, line)) {

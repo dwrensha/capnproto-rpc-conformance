@@ -1,6 +1,6 @@
 # RPC coverage ledger
 
-## Executable in version 0.9
+## Executable in version 0.10
 
 | Case | Adapter role | Rule and observable |
 | --- | --- | --- |
@@ -47,6 +47,7 @@
 | callee-redirect-exception | Callee | A redirected call fails. The callback that takes its outcome fails, and the root keeps serving. |
 | proxy-disembargo | Proxy | A capability travels through the proxy to a second vat and back. The caller’s Disembargo reaches the proxy while the proxy awaits its own from the second vat. The proxy keeps the connection open, delivers both pipelined calls in order as 40 and 41, and then reflects the Disembargo. |
 | proxy-disembargo-promise | Proxy | The same exchange with a callback that the caller exports as a promise and never resolves. The proxy reflects the Disembargo once its own embargo lifts and does not wait for the promise to settle. |
+| proxy-disembargo-finish | Proxy | The first exchange, with Finish for the echo sent directly after the caller’s Disembargo. The calls and the Disembargo addressed to the echo result outlive its answer. Both calls still arrive in order as 40 and 41 ahead of the reflected Disembargo. |
 
 The normative wire definitions for these cases include Bootstrap, Call.target, Call.sendResultsTo, PromisedAnswer.transform, Return, Finish, Release, Abort, Unimplemented, Exception.Type, Resolve, Payload, CapDescriptor and the delivery-order rule in Disembargo. [Protocol schema](https://github.com/capnproto/capnproto/blob/5f160ba386e6de2d72f98b0c8f3f3197653b04a9/c%2B%2B/src/capnp/rpc.capnp)
 
@@ -63,18 +64,19 @@ The normative wire definitions for these cases include Bootstrap, Call.target, C
 | [Rust release-on-cancel test sketch](https://github.com/capnproto/capnproto-rust/blob/capnp-rpc-v0.28.2/capnp-rpc/test/test.rs#L567) | caller-finish-crossing places the discard between two wire events and tracks the discarded result reference. | C++, Rust, and Go sent Finish before delivery of the held Return in observed runs. A separate caller that deferred retirement until delivery also passed. |
 | [C++ reflected-hosted Tribble case](https://github.com/capnproto/capnproto/blob/9a886f9fe8c7d0d3055911003ee73d87169035ef/c%2B%2B/src/capnp/rpc-test.c%2B%2B#L1494) | caller-tribble-receiver-hosted uses the upstream two-party schedule and observes delivery order on the destination counter. | C++ passes at both `0368024276bb` and `9a886f9fe8c7`. Go v3.1.0-alpha.2 and a caller that deliberately switches early both reverse the first two calls. |
 | [Rust multi-hop Disembargo issue #529](https://github.com/capnproto/capnproto-rust/issues/529), after [C++ fix #1656](https://github.com/capnproto/capnproto/pull/1656) | proxy-disembargo and proxy-disembargo-promise follow the two upstream two-hop embargo tests, with the wire peer at both ends holding the second vat’s Disembargo reflection. | C++ 1.1.0 and Rust 0.28.3 and 0.28.4 pass both. Rust 0.28.2 aborts the front connection in both. No tested version waits for the unresolved promise, so the second case has not been seen to fail on its own. |
+| Rust test `finish_preserves_pending_loopback` in `capnp-rpc/test/redirect_test.rs` | proxy-disembargo-finish retires the echo answer while the proxy’s `set_pipeline()` capability is still unresolved. The proxy overwrites that capability in its results, so after Finish nothing but the pending calls and the pending Disembargo refers to it. | C++ 1.1.0 and Rust 0.28.4 pass. An unreleased Rust build that releases an overwritten result capability, without also keeping the early pipeline capability alive, aborts the front connection. That build passes the other 45 cases. |
 | [Rust Tribble ordering issue #575](https://github.com/capnproto/capnproto-rust/issues/575) | caller-tribble-resolve exercises a reflected export during explicit resolution of an imported promise. | C++ 1.1.0 and Rust 0.28.3 preserve order. Rust 0.28.2 and Go v3.1.0-alpha.2 deliver the later call first. |
 
 ## Observed interoperability results
 
-| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | Suite 0.6 | Suite 0.7 | Suite 0.8 | Suite 0.9 | `caller-loopback-order` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 26/26 | 43/43 | 45/45 | Passed |
-| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Untested | Untested | Untested | Timed out |
-| Rust capnp-rpc 0.28.2 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 25/26 | Untested | 41/45 | Passed |
-| Rust capnp-rpc 0.28.3 | Untested | Untested | Untested | Untested | Untested | 26/26 | 42/43 | 44/45 | Passed |
-| Rust capnp-rpc 0.28.4 (pinned) | Untested | Untested | Untested | Untested | Untested | Untested | 43/43 | 45/45 | Passed |
-| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | 22/26 | 37/43 | Untested | Failed |
+| Adapter tested against the C++ 1.1.0 peer | Suite 0.2 | Suite 0.3 | Suite 0.4 | Suite 0.5 | Suite 0.6 | Suite 0.7 | Suite 0.8 | Suite 0.9 | Suite 0.10 | `caller-loopback-order` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| C++ 1.1.0 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 26/26 | 43/43 | 45/45 | 46/46 | Passed |
+| Rust capnp-rpc 0.28.1 | 7/8 | Untested | Untested | Untested | 22/24 | Untested | Untested | Untested | Untested | Timed out |
+| Rust capnp-rpc 0.28.2 | 8/8 | 12/12 | 15/15 | 21/21 | 24/24 | 25/26 | Untested | 41/45 | Untested | Passed |
+| Rust capnp-rpc 0.28.3 | Untested | Untested | Untested | Untested | Untested | 26/26 | 42/43 | 44/45 | Untested | Passed |
+| Rust capnp-rpc 0.28.4 (pinned) | Untested | Untested | Untested | Untested | Untested | Untested | 43/43 | 45/45 | 46/46 | Passed |
+| Go v3.1.0-alpha.2 (pinned) | Untested | Untested | Untested | 20/21 | 22/24 | 22/26 | 37/43 | Untested | Untested | Failed |
 
 Go v3.1.0-alpha.2 reports an unhandled `takeFromOtherQuestion` return from the C++ peer in both caller-loopback-order and caller-redirected-result. The standalone case times out on Rust 0.28.1 and passes on 0.28.2.
 
@@ -92,11 +94,13 @@ In proxy-disembargo and proxy-disembargo-promise, Rust 0.28.2 answers the caller
 
 Rust’s built-in forwarding of a call on an imported capability copies the results after the forwarded call returns, so a pass-through proxy queues pipelined calls and never enters the embargoed state. The Rust adapter’s proxy therefore forwards echo in application code and calls `set_pipeline()` on the forwarded call’s pipeline. The C++ adapter serves the back bootstrap directly, and C++ forwards it as a tail call.
 
+In proxy-disembargo-finish, the Rust proxy’s results first hold the forwarded call’s pipeline capability and then the capability from the back’s Return. Rust 0.28.4 keeps the overwritten capability in the results’ capability table until the message is dropped, and that reference alone keeps the pipeline capability alive after Finish. An unreleased build that releases a capability when its pointer is overwritten drops it at Finish and answers the pending Disembargo with Abort, reporting "'Disembargo' of type 'senderLoopback' sent to an object that does not point back to the sender." With the waiting pipeline holding the early capability itself, the same build passes. C++ 1.1.0, Rust 0.28.4, and the corrected build pass 30 repeated runs of the case.
+
 In callee-redirected-result and callee-redirect-exception, Go v3.1.0-alpha.2 answers the peer’s Call with `sendResultsTo.yourself` with `unimplemented`. This is the callee-side counterpart of its failures in caller-loopback-order and caller-redirected-result.
 
 C++ 1.1.0 fails a call whose target is the bootstrap answer with a `noop` transform step, reporting "Invalid pipeline transform". It accepts the same step on the answer to an ordinary call. callee-call-encoding uses `noop` only on ordinary answers so that the reference adapter passes. The bootstrap variant has no case.
 
-The Go results use an adapter binary built on 2026-12-01 from the current sources. No Go toolchain was available when the 0.8 and 0.9 cases were added. The Go adapter’s proxy mode is written and has not been compiled.
+The Go results use an adapter binary built on 2026-12-01 from the current sources. No Go toolchain was available when the 0.8, 0.9, and 0.10 cases were added. The Go adapter’s proxy mode is written and has not been compiled.
 
 ## Open coverage
 
