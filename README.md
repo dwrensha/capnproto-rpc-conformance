@@ -34,3 +34,7 @@ Use `--list` for case IDs, `--case ID` to select one or more, and `--timeout SEC
 ## Add an implementation or case
 
 An adapter needs the Node interface, a small caller that interprets case files, and a proxy mode that forwards calls to a second connection. Existing adapters can run new combinations of those operations. The adapter contract defines the transport, case instructions, and observables. The coverage ledger records what is exercised, what remains open, and the source of each regression candidate. [Adapter contract](SPEC.md) · [Application schema](schema/conformance.capnp) · [Coverage ledger](COVERAGE.md)
+
+## License
+
+Released under the [MIT License](LICENSE).
